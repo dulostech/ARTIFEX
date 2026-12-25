@@ -24,6 +24,8 @@ RUN version="${VERSION:-$(cat VERSION 2>/dev/null | tr -d '[:space:]')}"; \
     -ldflags "-s -w -X main.version=${version}" -o /artifex ./cmd/artifex
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w" -o /artifex-egress ./cmd/artifex-egress
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+    -ldflags "-s -w" -o /artifex-c2-listener ./cmd/artifex-c2-listener
 
 FROM python:3.12-slim-bookworm
 # Runtime tools and Node 20 for Playwright. Browser installation occurs at build time.
@@ -49,6 +51,8 @@ WORKDIR /app
 COPY --from=backend /artifex /app/artifex
 # Scoped egress proxy/DNS/relay for nested sandbox containers.
 COPY --from=backend /artifex-egress /app/artifex-egress
+# Thin raw-TCP C2 listener mounted read-only into the C2 sandbox.
+COPY --from=backend /artifex-c2-listener /app/artifex-c2-listener
 # The supervisor forwards SIGTERM and restarts after a self-update.
 COPY start.sh /app/start.sh
 COPY browser_engine/ /app/browser_engine/
@@ -58,7 +62,7 @@ COPY scripts/browser_engine_smoke.py /app/scripts/browser_engine_smoke.py
 COPY adapters/agent/package.json adapters/agent/package-lock.json /app/adapters/agent/
 RUN cd /app/adapters/agent && npm ci --omit=dev && npm cache clean --force
 COPY adapters/agent/src /app/adapters/agent/src
-RUN chmod +x /app/artifex /app/artifex-egress /app/start.sh
+RUN chmod +x /app/artifex /app/artifex-egress /app/artifex-c2-listener /app/start.sh
 COPY skills/ /app/skills/
 COPY LICENSE /app/LICENSE
 VOLUME ["/app/data"]

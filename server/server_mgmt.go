@@ -275,6 +275,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			delete(s.taskAgents, id)
 			s.taskAgentMu.Unlock()
 			deleted = true
+			if numericID, perr := strconv.ParseInt(id, 10, 64); perr == nil {
+				s.ensureC2().OnTaskDeleted(numericID, "operator")
+			}
 			writeCommittedTaskDelete(w, result, err)
 			return
 		}
@@ -289,6 +292,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	delete(s.taskAgents, id)
 	s.taskAgentMu.Unlock()
 	deleted = true
+	if numericID, perr := strconv.ParseInt(id, 10, 64); perr == nil {
+		s.ensureC2().OnTaskDeleted(numericID, "operator")
+	}
 	writeJSON(w, 200, result)
 }
 

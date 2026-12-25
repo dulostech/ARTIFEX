@@ -52,6 +52,9 @@ func (s *Server) Close() {
 	if s.footholdTunnels != nil {
 		s.footholdTunnels.StopAll()
 	}
+	if s.c2 != nil {
+		s.c2.Close()
+	}
 	done := make(chan struct{})
 	go func() {
 		s.archiveWG.Wait()

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"github.com/sebastianmkk/artifex/locale"
+	"log"
 	"strconv"
 	"time"
 )
@@ -347,6 +348,14 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	// Best-effort C2 task token at creation. A failure never blocks task
+	// creation; lazy backfill covers it on the first C2 access.
+	if _, err := d.EnsureC2TaskToken(t.ID); err != nil {
+		log.Printf("[c2] task %d token generate failed (lazy backfill will retry): %v", t.ID, err)
+		log.Printf(`[c2] {"timestamp":%q,"actor":"system","action":"token_generate","task_id":%d,"session_id":0,"result":"error","metadata":{"reason":"task_create"}}`, time.Now().UTC().Format(time.RFC3339Nano), t.ID)
+	} else {
+		log.Printf(`[c2] {"timestamp":%q,"actor":"system","action":"token_generate","task_id":%d,"session_id":0,"result":"ok","metadata":{"reason":"task_create"}}`, time.Now().UTC().Format(time.RFC3339Nano), t.ID)
 	}
 	return t, nil
 }

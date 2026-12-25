@@ -614,6 +614,9 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
+	// Final archive deletion removed the task row (C2 rows cascade); close any
+	// live C2 sessions and remove transcript evidence for this task.
+	s.ensureC2().OnTaskDeleted(job.TaskID, "operator")
 	s.m.forgetTask(taskID, job.TaskID)
 	return s.confirmTaskArchivePurge(purge)
 }

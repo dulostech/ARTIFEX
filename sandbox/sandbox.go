@@ -330,6 +330,7 @@ func (m *Manager) CloseAll(ctx context.Context) {
 		s.mu.Unlock()
 		s.Close(ctx)
 	}
+	CloseAllC2(ctx)
 }
 
 // Live reports how many sandbox sessions the manager is tracking. It is used by

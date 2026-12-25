@@ -1987,3 +1987,71 @@ CREATE TABLE IF NOT EXISTS task_archive_purges (
     data_counts     JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- =====================================================================
+-- H. C2-lite: task tokens, per-task settings, sessions, evidence links.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS c2_task_settings (
+    task_id      BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    max_sessions INTEGER NOT NULL DEFAULT 4 CHECK (max_sessions BETWEEN 1 AND 16),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_c2_task_settings_upd ON c2_task_settings;
+CREATE TRIGGER trg_c2_task_settings_upd BEFORE UPDATE ON c2_task_settings
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- token_hash/token_ciphertext NULL means the task token is revoked. A single
+-- unique index over token_hash rejects duplicate active tokens; NULLs are
+-- distinct so any number of revoked rows may coexist.
+CREATE TABLE IF NOT EXISTS c2_task_tokens (
+    task_id          BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    token_hash       TEXT,
+    token_ciphertext TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT c2_task_tokens_hash_len CHECK (token_hash IS NULL OR char_length(token_hash) = 64),
+    CONSTRAINT c2_task_tokens_ciphertext_bounds CHECK (token_ciphertext IS NULL OR char_length(token_ciphertext) <= 4096)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_c2_task_tokens_token_hash
+    ON c2_task_tokens(token_hash);
+DROP TRIGGER IF EXISTS trg_c2_task_tokens_upd ON c2_task_tokens;
+CREATE TRIGGER trg_c2_task_tokens_upd BEFORE UPDATE ON c2_task_tokens
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS c2_sessions (
+    id                 BIGSERIAL PRIMARY KEY,
+    task_id            BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id           BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    foothold_id        BIGINT REFERENCES footholds(id) ON DELETE SET NULL,
+    channel            TEXT NOT NULL DEFAULT 'shell.raw' CHECK (channel IN ('shell.raw')),
+    origin             TEXT NOT NULL DEFAULT 'unknown' CHECK (origin IN ('unknown','rce','foothold','manual')),
+    status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+    close_reason       TEXT NOT NULL DEFAULT '' CHECK (close_reason IN (
+                           '', 'remote_eof', 'idle_timeout', 'listener_stopped', 'task_deleted',
+                           'sandbox_lost', 'operator_closed', 'agent_closed', 'server_restart')),
+    peer_addr          TEXT NOT NULL DEFAULT '',
+    peer_hostname_hint TEXT NOT NULL DEFAULT '',
+    transcript_path    TEXT NOT NULL DEFAULT '',
+    lease_holder       TEXT NOT NULL DEFAULT '' CHECK (lease_holder IN ('','browser','agent')),
+    bytes_in           BIGINT NOT NULL DEFAULT 0 CHECK (bytes_in >= 0),
+    bytes_out          BIGINT NOT NULL DEFAULT 0 CHECK (bytes_out >= 0),
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_active_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at          TIMESTAMPTZ,
+    CONSTRAINT c2_sessions_closed_state CHECK (
+        (status = 'active' AND close_reason = '' AND closed_at IS NULL) OR
+        (status = 'closed' AND close_reason <> '' AND closed_at IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_c2_sessions_task ON c2_sessions(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_c2_sessions_status ON c2_sessions(status) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_c2_sessions_asset ON c2_sessions(asset_id) WHERE asset_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_c2_sessions_foothold ON c2_sessions(foothold_id) WHERE foothold_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS c2_session_findings (
+    session_id BIGINT NOT NULL REFERENCES c2_sessions(id) ON DELETE CASCADE,
+    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, finding_id)
+);
+CREATE INDEX IF NOT EXISTS idx_c2_session_findings_finding ON c2_session_findings(finding_id);

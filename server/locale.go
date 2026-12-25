@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"os"
 
@@ -36,7 +38,10 @@ type localeWriter struct {
 
 func (w *localeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *localeWriter) Flush()                      { _ = http.NewResponseController(w.ResponseWriter).Flush() }
-func (w *localeWriter) Language() locale.Lang       { return w.lang }
+func (w *localeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+func (w *localeWriter) Language() locale.Lang { return w.lang }
 func responseLanguage(w http.ResponseWriter) locale.Lang {
 	if lw, ok := w.(interface{ Language() locale.Lang }); ok {
 		return lw.Language()

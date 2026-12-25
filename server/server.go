@@ -147,6 +147,8 @@ type Server struct {
 	retentionRevision  string
 	retentionNextCheck time.Time
 	side               *sideQuestionState
+	c2Once             sync.Once
+	c2                 *c2Manager
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -183,6 +185,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		retestQueuePumps: map[int64]bool{},
 		taskAgents:       map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
+	// C2-lite: mark stale live-session metadata closed; the listener is not
+	// auto-recovered after a restart.
+	s.initC2Runtime()
 	// Foothold registry: store, policy, prompt brief, auto-approval hook,
 	// heartbeat sweeper and terminal-task cleanup. Inert until the switch is on.
 	s.startFootholdRuntime()
@@ -1060,6 +1065,32 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
+
+	// C2-lite operator APIs: operator JWT only (no task integration API keys),
+	// same-origin check for cookie-auth mutations, no-store on token responses.
+	mux.HandleFunc("GET /api/c2/meta", s.c2API(s.c2Meta))
+	mux.HandleFunc("PUT /api/c2/settings", s.c2API(s.c2PutSettings))
+	mux.HandleFunc("GET /api/c2/tasks/{task_id}/settings", s.c2API(s.c2GetTaskSettings))
+	mux.HandleFunc("PUT /api/c2/tasks/{task_id}/settings", s.c2API(s.c2PutTaskSettings))
+	mux.HandleFunc("POST /api/c2/listeners/start", s.c2API(s.c2ListenerStart))
+	mux.HandleFunc("POST /api/c2/listeners/stop", s.c2API(s.c2ListenerStop))
+	mux.HandleFunc("GET /api/c2/tasks/{task_id}/token", s.c2API(s.c2TokenGet))
+	mux.HandleFunc("POST /api/c2/tasks/{task_id}/token/regenerate", s.c2API(s.c2TokenRegenerate))
+	mux.HandleFunc("POST /api/c2/tasks/{task_id}/token/revoke", s.c2API(s.c2TokenRevoke))
+	mux.HandleFunc("GET /api/c2/sessions", s.c2API(s.c2ListSessions))
+	mux.HandleFunc("GET /api/c2/sessions/{id}", s.c2API(s.c2GetSession))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/lease", s.c2API(s.c2SetLease))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/origin", s.c2API(s.c2SetOrigin))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/asset", s.c2API(s.c2SetAsset))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/foothold", s.c2API(s.c2SetFoothold))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/findings", s.c2API(s.c2SetFindings))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/create-finding", s.c2API(s.c2CreateFinding))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/hints", s.c2API(s.c2SetHints))
+	mux.HandleFunc("GET /api/c2/sessions/{id}/transcript", s.c2API(s.c2Transcript))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/close", s.c2API(s.c2CloseSession))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/agent/stop", s.c2API(s.c2AgentStop))
+	mux.HandleFunc("POST /api/c2/sessions/{id}/agent/resume", s.c2API(s.c2AgentResume))
+	mux.HandleFunc("GET /api/c2/sessions/{id}/terminal", s.c2API(s.c2TerminalWS))
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
