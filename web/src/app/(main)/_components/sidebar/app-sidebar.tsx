@@ -42,28 +42,30 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild>
-              <Link prefetch={false} href="/function/tasks">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/artifex.svg" alt="ARTIFEX" width={40} height={40} className="shrink-0" />
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
-      <SidebarContent>
-        <NavMain items={sidebarItems} />
-        {/* <NavDocuments items={data.documents} /> */}
-        {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
-      </SidebarContent>
-      <SidebarFooter>
-        <div className="group-data-[collapsible=icon]:hidden"><LanguageSelector /></div>
-        <NavUser user={currentUser} />
-      </SidebarFooter>
+      <div data-region="nav" className="flex h-full min-h-0 flex-1 flex-col">
+        <SidebarHeader>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild>
+                <Link prefetch={false} href="/function/tasks">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src="/artifex.svg" alt="ARTIFEX" width={40} height={40} className="shrink-0" />
+                  <span className="font-semibold text-base">{APP_CONFIG.name}</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarHeader>
+        <SidebarContent>
+          <NavMain items={sidebarItems} />
+          {/* <NavDocuments items={data.documents} /> */}
+          {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
+        </SidebarContent>
+        <SidebarFooter>
+          <div className="group-data-[collapsible=icon]:hidden"><LanguageSelector /></div>
+          <NavUser user={currentUser} />
+        </SidebarFooter>
+      </div>
     </Sidebar>
   );
 }

@@ -70,6 +70,7 @@ export const sidebarItems: NavGroup[] = [
     items: [
       { id: "dashboard", get title() { return swt("interface.m2871"); }, url: "/dashboard", icon: LayoutDashboard },
       { id: "chat", get title() { return swt("interface.m2872"); }, url: "/chat", icon: MessageSquare },
+      { id: "c2", get title() { return swt("c2.title"); }, url: "/c2", icon: Terminal },
       { id: "tasks", get title() { return swt("interface.m0190"); }, url: "/function/tasks", icon: Target },
       { id: "credentials", get title() { return swt("interface.m3011"); }, url: "/function/credentials", icon: KeyRoundIcon },
       { id: "findings", get title() { return swt("interface.m0188"); }, url: "/function/findings", icon: Bug },

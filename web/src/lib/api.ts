@@ -128,6 +128,30 @@ import type {
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
+import type {
+  C2AgentStopResponse,
+  C2GlobalSettings,
+  C2ListenerSnapshot,
+  C2MetaResponse,
+  C2SessionDTO,
+  C2SessionListResponse,
+  C2TaskSettingsResponse,
+  C2TokenResponse,
+} from "@/lib/c2-types";
+
+// ApiError keeps the HTTP status and the backend's field-level error field
+// (C2 endpoints return {"error": "...", "field": "listen_port"}).
+export class ApiError extends Error {
+  readonly status: number;
+  readonly field: string | null;
+
+  constructor(message: string, status: number, field: string | null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.field = field;
+  }
+}
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -156,15 +180,19 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok) {
     const fallback = `${init?.method ?? "GET"} ${path}: ${r.status}`;
     let message = fallback;
+    let field: string | null = null;
     try {
-      const payload = (await r.json()) as { error?: unknown };
+      const payload = (await r.json()) as { error?: unknown; field?: unknown };
       if (typeof payload.error === "string" && payload.error.trim()) {
         message = payload.error.trim();
+      }
+      if (typeof payload.field === "string" && payload.field.trim()) {
+        field = payload.field.trim();
       }
     } catch {
       // Keep the status-based fallback for empty or non-JSON error responses.
     }
-    throw new Error(message);
+    throw new ApiError(message, r.status, field);
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -1516,5 +1544,33 @@ export const api = {
   // including Agent bindings, rotation, and interrupted calls.
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- C2-lite ----
+  c2: {
+    meta: (taskId?: number) => get<C2MetaResponse>(`/c2/meta${taskId ? `?task_id=${taskId}` : ""}`),
+    saveSettings: (patch: Partial<C2GlobalSettings>) =>
+      put<{ settings: C2GlobalSettings; listener: C2ListenerSnapshot }>("/c2/settings", patch),
+    startListener: () => post<C2ListenerSnapshot>("/c2/listeners/start"),
+    stopListener: () => post<C2ListenerSnapshot>("/c2/listeners/stop"),
+    saveTaskSettings: (taskId: number, maxSessions: number) =>
+      put<C2TaskSettingsResponse>(`/c2/tasks/${taskId}/settings`, { max_sessions: maxSessions }),
+    getToken: (taskId: number) =>
+      http<C2TokenResponse>(`/c2/tasks/${taskId}/token`, { cache: "no-store" }),
+    regenerateToken: (taskId: number) =>
+      post<C2TokenResponse>(`/c2/tasks/${taskId}/token/regenerate`),
+    revokeToken: (taskId: number) =>
+      post<{ task_id: number; token_status: string }>(`/c2/tasks/${taskId}/token/revoke`),
+    sessions: (limit = 200) =>
+      get<C2SessionListResponse>(`/c2/sessions?limit=${limit}`).then((r) => ({
+        sessions: arr(r.sessions),
+        count: r.count ?? 0,
+      })),
+    session: (id: number) => get<C2SessionDTO>(`/c2/sessions/${id}`),
+    setLease: (id: number, leaseHolder: "" | "browser" | "agent") =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/lease`, { lease_holder: leaseHolder }),
+    stopAgent: (id: number) => post<C2AgentStopResponse>(`/c2/sessions/${id}/agent/stop`),
+    resumeAgent: (id: number) => post<C2AgentStopResponse>(`/c2/sessions/${id}/agent/resume`),
+    closeSession: (id: number) => post<C2SessionDTO>(`/c2/sessions/${id}/close`),
+  },
 
 };

@@ -29,7 +29,7 @@ function isFullBleed(pathname: string) {
   // Static export uses trailingSlash, so the task-list pathname is /function/tasks/.
   // Remove the trailing slash before prefix checks or the list is mistaken for details and loses its header.
   const normalized = p.replace(/\/+$/, "");
-  return normalized.startsWith("/function/tasks/");
+  return normalized.startsWith("/function/tasks/") || normalized === "/c2";
 }
 
 export function MainContent({ children }: { children: ReactNode }) {

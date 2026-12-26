@@ -10,6 +10,7 @@ import * as interfaceMessages from "./messages/interface.ts";
 import * as english from "./messages/english.ts";
 import * as settings from "./messages/settings.ts";
 import * as common from "./messages/common.ts";
+import * as c2 from "./messages/c2.ts";
 
 const namespaces = {
   providers,
@@ -18,6 +19,7 @@ const namespaces = {
   interface: interfaceMessages,
   app,
   common,
+  c2,
 };
 
 type Namespaces = typeof namespaces;

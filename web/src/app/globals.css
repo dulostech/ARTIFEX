@@ -337,3 +337,15 @@ html {
   border-radius: 999px;
   flex-shrink: 0;
 }
+
+/* C2 terminal host: xterm fills the pane and scrolls locally inside the 100dvh shell. */
+.c2-xterm-host .xterm {
+  width: 100%;
+  height: 100%;
+  padding: 4px 6px;
+}
+
+.c2-xterm-host .xterm-viewport {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
