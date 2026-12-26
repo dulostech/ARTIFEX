@@ -42,6 +42,7 @@ import {
   type C2GlobalDraft,
   type C2GlobalField,
   apiErrorToField,
+  c2GlobalDraftEqual,
   draftFromGlobalSettings,
   parseC2GlobalDraft,
   parseC2MaxSessions,
@@ -108,16 +109,24 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
   const [confirmRegen, setConfirmRegen] = React.useState(false);
   const [confirmRevoke, setConfirmRevoke] = React.useState(false);
   const activeTaskRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const reloadTaskInfo = React.useCallback(async (id: number) => {
     if (!id) return;
     try {
       const next = await api.c2.meta(id);
-      if (activeTaskRef.current !== id) return;
+      if (!mountedRef.current || activeTaskRef.current !== id) return;
       setTaskInfo(next.task ?? null);
       setTaskInfoError("");
     } catch (e) {
-      if (activeTaskRef.current === id) setTaskInfoError((e as Error).message);
+      if (mountedRef.current && activeTaskRef.current === id) setTaskInfoError((e as Error).message);
     }
   }, []);
 
@@ -158,16 +167,16 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
     const id = Number(taskId);
     try {
       const res = await api.c2.getToken(id);
-      if (activeTaskRef.current !== id) return;
+      if (!mountedRef.current || activeTaskRef.current !== id) return;
       setToken(res.token);
       setTokenShown(true);
       setTaskInfo((current) => (current ? { ...current, token_status: res.token_status } : current));
     } catch (e) {
-      if (activeTaskRef.current !== id) return;
+      if (!mountedRef.current || activeTaskRef.current !== id) return;
       const info = apiErrorToField(e, ["task_id", "token"]);
       setTokenError({ message: info.message, hint: tokenErrorHint(info.status, info.field) ?? undefined });
     } finally {
-      setTokenBusy("");
+      if (mountedRef.current) setTokenBusy("");
     }
   };
 
@@ -189,17 +198,19 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
     setTokenBusy("save");
     try {
       const res = await api.c2.saveTaskSettings(Number(taskId), parsed.value as number);
+      if (!mountedRef.current) return;
       setTaskInfo((current) => (current ? { ...current, max_sessions: res.max_sessions } : current));
       setMaxInput(String(res.max_sessions));
       toast.success(swt("c2.taskSettingsSaved"));
       await reloadTaskInfo(Number(taskId));
       await onChanged();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["max_sessions", "task_id"]);
       setErrors({ [info.field ?? "form"]: info.message });
       toast.error(info.message);
     } finally {
-      setTokenBusy("");
+      if (mountedRef.current) setTokenBusy("");
     }
   };
 
@@ -209,6 +220,7 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
     setTokenError(null);
     try {
       const res = await api.c2.regenerateToken(Number(taskId));
+      if (!mountedRef.current) return;
       setToken(res.token);
       setTokenShown(true);
       setTaskInfo((current) => (current ? { ...current, token_status: res.token_status } : current));
@@ -217,12 +229,13 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
       await reloadTaskInfo(Number(taskId));
       await onChanged();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["task_id", "token"]);
       setTokenError({ message: info.message, hint: tokenErrorHint(info.status, info.field) ?? undefined });
       setConfirmRegen(false);
       toast.error(`${swt("c2.tokenActionError")} ${info.message}`);
     } finally {
-      setTokenBusy("");
+      if (mountedRef.current) setTokenBusy("");
     }
   };
 
@@ -232,6 +245,7 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
     setTokenError(null);
     try {
       const res = await api.c2.revokeToken(Number(taskId));
+      if (!mountedRef.current) return;
       setToken(null);
       setTokenShown(false);
       setTaskInfo((current) => (current ? { ...current, token_status: res.token_status } : current));
@@ -240,12 +254,13 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
       await reloadTaskInfo(Number(taskId));
       await onChanged();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["task_id", "token"]);
       setTokenError({ message: info.message, hint: tokenErrorHint(info.status, info.field) ?? undefined });
       setConfirmRevoke(false);
       toast.error(`${swt("c2.tokenActionError")} ${info.message}`);
     } finally {
-      setTokenBusy("");
+      if (mountedRef.current) setTokenBusy("");
     }
   };
 
@@ -269,6 +284,12 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
         <CardDescription>{swt("c2.perTaskHelp")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {errors.form ? (
+          <Alert variant="destructive" data-testid="c2-task-settings-form-error">
+            <AlertCircleIcon />
+            <AlertDescription>{errors.form}</AlertDescription>
+          </Alert>
+        ) : null}
         {tasks.length === 0 ? (
           <p className="text-sm text-muted-foreground">{swt("c2.noTasks")}</p>
         ) : (
@@ -326,6 +347,7 @@ function TaskSettingsPanel({ tasks, onChanged }: { tasks: Task[]; onChanged: () 
                       step={1}
                       className="w-28"
                       value={maxInput}
+                      disabled={tokenBusy !== ""}
                       aria-invalid={!!errors.max_sessions}
                       aria-describedby={errors.max_sessions ? "c2-task-max-sessions-error" : "c2-task-max-sessions-help"}
                       onChange={(event) => setMaxInput(event.target.value)}
@@ -471,66 +493,142 @@ export function C2SettingsView({ meta, metaLoading, metaError, tasks, onReload }
   const [busy, setBusy] = React.useState<"" | "save" | "start" | "stop">("");
   const [confirmStart, setConfirmStart] = React.useState(false);
   const [confirmStop, setConfirmStop] = React.useState(false);
+  const draftRef = React.useRef<C2GlobalDraft | null>(null);
+  const baselineRef = React.useRef<C2GlobalDraft | null>(null);
+  const mountedRef = React.useRef(true);
 
   React.useEffect(() => {
-    if (!draft && meta) setDraft(draftFromGlobalSettings(meta.settings));
-  }, [meta, draft]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Follow external meta updates only while the draft is pristine; unsaved
+  // operator edits stay in the form until they are saved or discarded. The
+  // baseline always tracks server truth so a dirty form that is edited back to
+  // a stale value is still recognised as dirty.
+  React.useEffect(() => {
+    if (!meta) return;
+    const next = draftFromGlobalSettings(meta.settings);
+    const current = draftRef.current;
+    const baseline = baselineRef.current;
+    baselineRef.current = next;
+    if (!current || !baseline || c2GlobalDraftEqual(current, baseline)) {
+      draftRef.current = next;
+      if (!current || !c2GlobalDraftEqual(current, next)) setDraft(next);
+    }
+  }, [meta]);
+
+  const dirty =
+    !!draft && !!baselineRef.current && !c2GlobalDraftEqual(draft, baselineRef.current);
 
   const setField = (field: C2GlobalField, value: string | boolean) => {
-    setDraft((current) => (current ? { ...current, [field]: value } : current));
+    if (!draft) return;
+    const next = { ...draft, [field]: value };
+    draftRef.current = next;
+    setDraft(next);
     setErrors((current) => {
       if (!current[field]) return current;
-      const next = { ...current };
-      delete next[field];
-      return next;
+      const nextErrors = { ...current };
+      delete nextErrors[field];
+      return nextErrors;
     });
+  };
+
+  const applyValidationErrors = (parsedErrors: Partial<Record<C2GlobalField, string>>) => {
+    const next: FieldErrors = {};
+    for (const [field, key] of Object.entries(parsedErrors)) {
+      next[field] = swt(key as MessageKey);
+    }
+    setErrors(next);
   };
 
   const saveSettings = async () => {
     if (!draft || busy) return;
     const parsed = parseC2GlobalDraft(draft);
     if (!parsed.ok || !parsed.value) {
-      const next: FieldErrors = {};
-      for (const [field, key] of Object.entries(parsed.errors)) {
-        next[field] = swt(key as MessageKey);
-      }
-      setErrors(next);
+      applyValidationErrors(parsed.errors);
       return;
     }
     setBusy("save");
     setErrors({});
     try {
       const res = await api.c2.saveSettings(parsed.value);
-      setDraft(draftFromGlobalSettings(res.settings));
+      if (!mountedRef.current) return;
+      const savedDraft = draftFromGlobalSettings(res.settings);
+      baselineRef.current = savedDraft;
+      draftRef.current = savedDraft;
+      setDraft(savedDraft);
       toast.success(swt("c2.settingsSaved"));
       await onReload();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, C2_GLOBAL_FIELDS);
       setErrors({ [info.field ?? "form"]: info.message });
       toast.error(`${swt("c2.settingsSaveError")} ${info.message}`);
     } finally {
-      setBusy("");
+      if (mountedRef.current) setBusy("");
     }
   };
 
+  const requestStart = () => {
+    if (!draft || busy) return;
+    const parsed = parseC2GlobalDraft(draft);
+    if (!parsed.ok || !parsed.value) {
+      applyValidationErrors(parsed.errors);
+      return;
+    }
+    setErrors({});
+    setConfirmStart(true);
+  };
+
   const startListener = async () => {
-    if (busy) return;
+    if (busy || !draft) return;
+    const parsed = parseC2GlobalDraft(draft);
+    if (!parsed.ok || !parsed.value) {
+      applyValidationErrors(parsed.errors);
+      setConfirmStart(false);
+      return;
+    }
+    const saveFirst = dirty;
     setBusy("start");
     setErrors({});
     try {
+      let persisted = meta?.settings ?? null;
+      if (saveFirst) {
+        // Persist the draft first so the listener binds the same port the
+        // confirmation dialog showed instead of silently using stale settings.
+        const saved = await api.c2.saveSettings(parsed.value);
+        if (!mountedRef.current) return;
+        persisted = saved.settings;
+        const savedDraft = draftFromGlobalSettings(saved.settings);
+        baselineRef.current = savedDraft;
+        draftRef.current = savedDraft;
+        setDraft(savedDraft);
+      }
       const snap = await api.c2.startListener();
+      if (!mountedRef.current) return;
       setConfirmStart(false);
-      setDraft((current) => (current ? { ...current, enabled: true } : current));
-      toast.success(swt("c2.listenerStarted", { port: snap.listen_port ?? meta?.settings.listen_port ?? "" }));
+      const startedBase = draftRef.current ?? baselineRef.current;
+      if (startedBase) {
+        const startedDraft = { ...startedBase, enabled: true };
+        baselineRef.current = startedDraft;
+        draftRef.current = startedDraft;
+        setDraft(startedDraft);
+      }
+      const port = snap.listen_port ?? persisted?.listen_port ?? parsed.value.listen_port ?? "";
+      toast.success(swt("c2.listenerStarted", { port }));
       await onReload();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, C2_GLOBAL_FIELDS);
       setErrors({ [info.field ?? "form"]: info.message });
       setConfirmStart(false);
       toast.error(`${swt("c2.startError")} ${info.message}`);
       await onReload();
     } finally {
-      setBusy("");
+      if (mountedRef.current) setBusy("");
     }
   };
 
@@ -540,17 +638,24 @@ export function C2SettingsView({ meta, metaLoading, metaError, tasks, onReload }
     setErrors({});
     try {
       await api.c2.stopListener();
+      if (!mountedRef.current) return;
       setConfirmStop(false);
-      setDraft((current) => (current ? { ...current, enabled: false } : current));
+      if (!dirty && baselineRef.current) {
+        const stoppedDraft = { ...baselineRef.current, enabled: false };
+        baselineRef.current = stoppedDraft;
+        draftRef.current = stoppedDraft;
+        setDraft(stoppedDraft);
+      }
       toast.success(swt("c2.listenerStoppedToast"));
       await onReload();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, C2_GLOBAL_FIELDS);
       setErrors({ [info.field ?? "form"]: info.message });
       setConfirmStop(false);
       toast.error(`${swt("c2.stopError")} ${info.message}`);
     } finally {
-      setBusy("");
+      if (mountedRef.current) setBusy("");
     }
   };
 
@@ -731,7 +836,7 @@ export function C2SettingsView({ meta, metaLoading, metaError, tasks, onReload }
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setConfirmStart(true)}
+                  onClick={requestStart}
                   disabled={formDisabled || running}
                   data-testid="c2-start-listener"
                 >
@@ -765,6 +870,7 @@ export function C2SettingsView({ meta, metaLoading, metaError, tasks, onReload }
             <AlertDialogTitle>{swt("c2.startConfirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               {swt("c2.startConfirmBody", { port: draft?.listen_port || "?" })}
+              {dirty ? ` ${swt("c2.startConfirmSaveDraft")}` : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

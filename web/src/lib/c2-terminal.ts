@@ -25,10 +25,28 @@ export interface C2TerminalSink {
   writeAgentInput(bytes: Uint8Array, meta: C2TerminalAgentMeta): void;
 }
 
+// Error codes let the terminal pane translate failures through the c2 i18n
+// catalog instead of displaying hard-coded English strings.
+export type C2TerminalErrorCode =
+  | "websocket_unavailable"
+  | "connection_closed"
+  | "socket_error"
+  | "input_too_large"
+  | "send_failed"
+  | "invalid_message"
+  | "invalid_payload"
+  | "invalid_base64"
+  | "server_error";
+
+export interface C2TerminalError {
+  code: C2TerminalErrorCode;
+  detail?: string;
+}
+
 export interface C2TerminalEvents {
   onStatus?: (status: C2TerminalStatus, detail?: string) => void;
   onAgentInput?: (event: C2AgentInputEvent) => void;
-  onError?: (message: string) => void;
+  onError?: (error: C2TerminalError) => void;
 }
 
 export interface C2TerminalSocketHandlers {
@@ -56,6 +74,12 @@ export interface C2TerminalConnectOptions {
   maxInputBytes?: number;
 }
 
+// Server WebSocket read limit (SetReadLimit(65536)); every emitted JSON frame
+// must stay at or below this byte length.
+export const C2_WS_FRAME_LIMIT_BYTES = 64 * 1024;
+// Raw bytes per emitted input frame: 32 KiB raw encodes to ~43.7 KiB JSON,
+// safely below the 64 KiB server frame limit even after base64 expansion.
+export const C2_TERMINAL_INPUT_CHUNK_BYTES = 32 * 1024;
 export const C2_MAX_TERMINAL_INPUT_BYTES = 64 * 1024;
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -190,7 +214,8 @@ export class C2TerminalSession {
     try {
       socket = this.socketFactory(this.url);
     } catch {
-      this.setStatus("error", "websocket unavailable");
+      this.emitError({ code: "websocket_unavailable" });
+      this.setStatus("error");
       return;
     }
     this.socket = socket;
@@ -204,10 +229,10 @@ export class C2TerminalSession {
       onClose: (info) => {
         if (this.socket === socket) this.socket = null;
         if (this.disconnected || this.status === "closed") return;
-        this.setStatus("error", info?.reason || "connection closed");
+        this.setStatus("error", info?.reason || "");
       },
       onError: () => {
-        this.emitError("terminal websocket error");
+        this.emitError({ code: "socket_error" });
       },
     });
   }
@@ -238,14 +263,17 @@ export class C2TerminalSession {
     if (!this.socket) return false;
     if (bytes.length === 0) return true;
     if (bytes.length > this.maxInputBytes) {
-      this.emitError("input exceeds 64 KiB");
+      this.emitError({ code: "input_too_large", detail: String(this.maxInputBytes) });
       return false;
     }
     try {
-      this.socket.send(JSON.stringify({ type: "input", data: bytesToBase64(bytes) }));
+      for (let offset = 0; offset < bytes.length; offset += C2_TERMINAL_INPUT_CHUNK_BYTES) {
+        const chunk = bytes.subarray(offset, Math.min(offset + C2_TERMINAL_INPUT_CHUNK_BYTES, bytes.length));
+        this.socket.send(JSON.stringify({ type: "input", data: bytesToBase64(chunk) }));
+      }
       return true;
     } catch {
-      this.emitError("failed to send terminal input");
+      this.emitError({ code: "send_failed" });
       return false;
     }
   }
@@ -266,7 +294,7 @@ export class C2TerminalSession {
       if (!parsed || typeof parsed !== "object") return;
       msg = parsed as ServerMessage;
     } catch {
-      this.emitError("invalid terminal message");
+      this.emitError({ code: "invalid_message" });
       return;
     }
     const type = typeof msg.type === "string" ? msg.type : "";
@@ -311,7 +339,10 @@ export class C2TerminalSession {
         break;
       }
       case "error": {
-        this.emitError(typeof msg.error === "string" ? msg.error : "terminal error");
+        this.emitError({
+          code: "server_error",
+          detail: typeof msg.error === "string" ? msg.error : undefined,
+        });
         break;
       }
       case "pong":
@@ -326,13 +357,13 @@ export class C2TerminalSession {
 
   private decodePayload(data: unknown): Uint8Array | null {
     if (typeof data !== "string") {
-      this.emitError("invalid terminal payload");
+      this.emitError({ code: "invalid_payload" });
       return null;
     }
     try {
       return base64ToBytes(data);
     } catch {
-      this.emitError("invalid base64 payload");
+      this.emitError({ code: "invalid_base64" });
       return null;
     }
   }
@@ -354,7 +385,7 @@ export class C2TerminalSession {
     this.events.onStatus?.(status, detail);
   }
 
-  private emitError(message: string): void {
-    this.events.onError?.(message);
+  private emitError(error: C2TerminalError): void {
+    this.events.onError?.(error);
   }
 }

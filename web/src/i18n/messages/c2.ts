@@ -190,6 +190,16 @@ export const en = {
   unpausedToast: "Paused hint cleared.",
   loadingGeneric: "Loading…",
   agentStoppedBadge: "Agent stopped",
+  startConfirmSaveDraft: "Unsaved settings are saved before the listener starts.",
+  terminalErrWebsocketUnavailable: "Terminal WebSocket is unavailable.",
+  terminalErrConnectionClosed: "Terminal connection closed",
+  terminalErrSocket: "Terminal WebSocket error.",
+  terminalErrInputTooLarge: "Input exceeds the {limit}-byte limit.",
+  terminalErrSendFailed: "Failed to send terminal input.",
+  terminalErrInvalidMessage: "Received an invalid terminal message.",
+  terminalErrInvalidPayload: "Received an invalid terminal payload.",
+  terminalErrInvalidBase64: "Received an invalid base64 terminal payload.",
+  terminalErrServer: "Terminal error",
 };
 
 export const zh: Record<keyof typeof en, string> = {
@@ -383,4 +393,14 @@ export const zh: Record<keyof typeof en, string> = {
   unpausedToast: "已清除暫停提示。",
   loadingGeneric: "載入中…",
   agentStoppedBadge: "代理已停止",
+  startConfirmSaveDraft: "啟動前會先儲存尚未儲存的設定。",
+  terminalErrWebsocketUnavailable: "無法使用終端 WebSocket。",
+  terminalErrConnectionClosed: "終端連線已關閉",
+  terminalErrSocket: "終端 WebSocket 錯誤。",
+  terminalErrInputTooLarge: "輸入超過 {limit} 位元組上限。",
+  terminalErrSendFailed: "無法傳送終端輸入。",
+  terminalErrInvalidMessage: "收到無效的終端訊息。",
+  terminalErrInvalidPayload: "收到無效的終端承載資料。",
+  terminalErrInvalidBase64: "收到無效的 base64 終端承載資料。",
+  terminalErrServer: "終端錯誤",
 };

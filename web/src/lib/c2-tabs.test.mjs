@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  C2_MAX_OPEN_TABS,
   C2_PHONE_PEEK_HEIGHT,
   addOpenTab,
   buildUiActivityEntry,
   c2Tier,
   clampRailWidth,
   formatBytes,
+  guardStorageGet,
   nextActiveAfterClose,
   nextPhoneSnap,
   parseRailPrefs,
@@ -36,15 +36,42 @@ test("stored tab state round-trips and sanitizes untrusted browser storage", () 
   assert.deepEqual(parseStoredTabs(JSON.stringify({ version: 1, sessionIds: [0, -1, 2.5, "3", 7, 7, null] })), [7]);
 });
 
-test("open tab set dedupes, keeps order, and is bounded by the tab cap", () => {
+test("open tab set dedupes and keeps every opened tab without silent eviction", () => {
   let ids = [];
-  for (let i = 1; i <= C2_MAX_OPEN_TABS + 3; i++) ids = addOpenTab(ids, i);
-  assert.equal(ids.length, C2_MAX_OPEN_TABS);
-  assert.equal(ids[0], 4);
-  assert.equal(ids.at(-1), C2_MAX_OPEN_TABS + 3);
+  for (let i = 1; i <= 15; i++) ids = addOpenTab(ids, i);
+  assert.equal(ids.length, 15);
+  assert.equal(ids[0], 1);
+  assert.equal(ids.at(-1), 15);
+  const round = parseStoredTabs(serializeStoredTabs(ids));
+  assert.deepEqual(round, ids);
   assert.deepEqual(addOpenTab([5, 6], 5), [5, 6]);
   assert.deepEqual(addOpenTab([5, 6], -2), [5, 6]);
   assert.deepEqual(removeOpenTab([5, 6, 7], 6), [5, 7]);
+});
+
+test("guarded storage reads return null instead of throwing on blocked localStorage", () => {
+  const previous = globalThis.window;
+  try {
+    delete globalThis.window;
+    assert.equal(guardStorageGet("artifex.c2.tabs.v1"), null);
+    globalThis.window = {
+      localStorage: {
+        getItem() {
+          throw new Error("storage blocked");
+        },
+      },
+    };
+    assert.equal(guardStorageGet("artifex.c2.tabs.v1"), null);
+    globalThis.window = {
+      localStorage: {
+        getItem: (key) => (key === "artifex.c2.tabs.v1" ? "stored" : null),
+      },
+    };
+    assert.equal(guardStorageGet("artifex.c2.tabs.v1"), "stored");
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
 });
 
 test("URL tab query is deterministic and preserves unrelated query params", () => {

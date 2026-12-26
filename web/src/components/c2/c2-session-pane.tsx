@@ -2,7 +2,7 @@
 
 import "@xterm/xterm/css/xterm.css";
 
-import { useI18n } from "@/i18n";
+import { useI18n, type MessageKey } from "@/i18n";
 import { getIntlLocale } from "@/i18n/runtime";
 import * as React from "react";
 
@@ -16,13 +16,28 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  C2_MAX_TERMINAL_INPUT_BYTES,
   C2TerminalSession,
+  type C2TerminalError,
+  type C2TerminalErrorCode,
   type C2TerminalStatus,
   type C2TerminalSocket,
   c2TerminalWsUrl,
 } from "@/lib/c2-terminal";
-import { formatBytes, formatC2Time } from "@/lib/c2-tabs";
+import { formatBytes, formatC2Time, guardStorageGet } from "@/lib/c2-tabs";
 import type { C2SessionDTO, C2SessionSlot } from "@/lib/c2-types";
+
+const TERMINAL_ERROR_KEYS: Record<C2TerminalErrorCode, MessageKey> = {
+  websocket_unavailable: "c2.terminalErrWebsocketUnavailable",
+  connection_closed: "c2.terminalErrConnectionClosed",
+  socket_error: "c2.terminalErrSocket",
+  input_too_large: "c2.terminalErrInputTooLarge",
+  send_failed: "c2.terminalErrSendFailed",
+  invalid_message: "c2.terminalErrInvalidMessage",
+  invalid_payload: "c2.terminalErrInvalidPayload",
+  invalid_base64: "c2.terminalErrInvalidBase64",
+  server_error: "c2.terminalErrServer",
+};
 
 interface C2SessionPaneProps {
   slot: C2SessionSlot;
@@ -120,7 +135,7 @@ export function C2SessionPane({
   const fitRef = React.useRef<XTermFitAddon | null>(null);
   const controllerRef = React.useRef<C2TerminalSession | null>(null);
   const [status, setStatus] = React.useState<C2TerminalStatus | "idle">("idle");
-  const [termError, setTermError] = React.useState("");
+  const [termError, setTermError] = React.useState<C2TerminalError | null>(null);
   const [overlay, setOverlay] = React.useState<{ preview: string; at: number } | null>(null);
   const reconnectAttempt = React.useRef(0);
   const reconnectTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -208,7 +223,7 @@ export function C2SessionPane({
         resizeObserver.observe(hostRef.current);
       }
 
-      const token = typeof window !== "undefined" ? window.localStorage.getItem("artifex_token") : null;
+      const token = guardStorageGet("artifex_token");
       const url = c2TerminalWsUrl(sessionId, {
         origin: typeof window !== "undefined" ? window.location.origin : "http://localhost",
         token,
@@ -237,7 +252,7 @@ export function C2SessionPane({
             setStatus(next);
             if (next === "live") {
               reconnectAttempt.current = 0;
-              setTermError("");
+              setTermError(null);
             }
             if (next === "closed") {
               if (!closedNotified.current) {
@@ -246,7 +261,16 @@ export function C2SessionPane({
               }
             }
             if (next === "error") {
-              setTermError(detail ?? "");
+              setTermError((current) => {
+                if (
+                  current &&
+                  !detail &&
+                  (current.code === "socket_error" || current.code === "websocket_unavailable")
+                ) {
+                  return current;
+                }
+                return { code: "connection_closed", detail: detail || undefined };
+              });
               if (!disposed && reconnectAttempt.current < 5) {
                 const delay = Math.min(10000, 1000 * 2 ** reconnectAttempt.current);
                 reconnectAttempt.current += 1;
@@ -267,8 +291,8 @@ export function C2SessionPane({
             if (disposed) return;
             agentInputRef.current(sessionId, { preview: evt.preview, bytes: evt.bytes });
           },
-          onError: (message) => {
-            if (!disposed) setTermError(message);
+          onError: (error) => {
+            if (!disposed) setTermError(error);
           },
         },
       });
@@ -451,7 +475,11 @@ export function C2SessionPane({
                 <Alert variant="destructive" className="mt-2 shrink-0 py-1.5">
                   <AlertDescription className="flex items-center gap-1 text-xs">
                     <CircleDotIcon className="size-3" />
-                    {termError}
+                    {termError.code === "input_too_large"
+                      ? swt(TERMINAL_ERROR_KEYS[termError.code], {
+                          limit: termError.detail ?? String(C2_MAX_TERMINAL_INPUT_BYTES),
+                        })
+                      : `${swt(TERMINAL_ERROR_KEYS[termError.code])}${termError.detail ? `: ${termError.detail}` : ""}`}
                   </AlertDescription>
                 </Alert>
               ) : null}

@@ -51,6 +51,7 @@ import {
   buildUiActivityEntry,
   c2Tier,
   clampRailWidth,
+  guardStorageGet,
   nextActiveAfterClose,
   parseRailPrefs,
   parseSessionTabId,
@@ -238,8 +239,8 @@ export function C2Workspace() {
     const height = window.innerHeight;
     setViewport({ width, height });
     const nextTier = c2Tier(width);
-    setRailPrefs(parseRailPrefs(window.localStorage.getItem(C2_RAIL_STORAGE_KEY), nextTier, width));
-    const stored = parseStoredTabs(window.localStorage.getItem(C2_TABS_STORAGE_KEY));
+    setRailPrefs(parseRailPrefs(guardStorageGet(C2_RAIL_STORAGE_KEY), nextTier, width));
+    const stored = parseStoredTabs(guardStorageGet(C2_TABS_STORAGE_KEY));
     const urlTab = readTabFromSearch(window.location.search);
     let ids = stored;
     const urlSessionId = parseSessionTabId(urlTab);
@@ -385,6 +386,7 @@ export function C2Workspace() {
   );
 
   const handleAgentInput = React.useCallback((sessionId: number, evt: { preview: string; bytes: number }) => {
+    if (!mountedRef.current) return;
     const event: C2AgentInputEvent = {
       sessionId,
       taskId: null,
@@ -404,6 +406,7 @@ export function C2Workspace() {
 
   const handleClosedLocally = React.useCallback(
     (id: number, reason: string) => {
+      if (!mountedRef.current) return;
       const slot = slotsRef.current[id];
       if (slot?.state === "ready") {
         const session: C2SessionDTO = {
@@ -421,6 +424,7 @@ export function C2Workspace() {
 
   const setAgentStoppedLocal = React.useCallback(
     (id: number, stopped: boolean) => {
+      if (!mountedRef.current) return;
       const slot = slotsRef.current[id];
       if (slot?.state === "ready") {
         const session = { ...slot.session, agent_stopped: stopped };
@@ -441,11 +445,13 @@ export function C2Workspace() {
   const takeOver = async (id: number) => {
     try {
       const dto = await api.c2.setLease(id, "browser");
+      if (!mountedRef.current) return;
       updateSlot(id, { id, state: "ready", session: dto });
       setSessionList((current) => current.map((item) => (item.id === id ? dto : item)));
       logAction("lease_change", { session_id: id, lease_holder: "browser" });
       toast.success(swt("c2.takeoverToast"));
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["lease_holder", "session"]);
       toast.error(`${swt("c2.leaseError")} ${info.message}`);
     }
@@ -454,10 +460,12 @@ export function C2Workspace() {
   const stopAgent = async (id: number) => {
     try {
       const res = await api.c2.stopAgent(id);
+      if (!mountedRef.current) return;
       setAgentStoppedLocal(id, res.agent_stopped);
       logAction("agent_stop", { session_id: id });
       toast.success(swt("c2.agentStoppedToast", { id }));
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["agent", "session"]);
       toast.error(`${swt("c2.agentActionError")} ${info.message}`);
     }
@@ -466,10 +474,12 @@ export function C2Workspace() {
   const resumeAgent = async (id: number) => {
     try {
       const res = await api.c2.resumeAgent(id);
+      if (!mountedRef.current) return;
       setAgentStoppedLocal(id, res.agent_stopped);
       logAction("agent_resume", { session_id: id });
       toast.success(swt("c2.agentResumedToast", { id }));
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["agent", "session"]);
       toast.error(`${swt("c2.agentActionError")} ${info.message}`);
     }
@@ -480,6 +490,7 @@ export function C2Workspace() {
     setKillBusy(true);
     try {
       const dto = await api.c2.closeSession(killTarget.id);
+      if (!mountedRef.current) return;
       updateSlot(dto.id, { id: dto.id, state: "ready", session: dto });
       setSessionList((current) => current.map((item) => (item.id === dto.id ? dto : item)));
       logAction("session_close", { session_id: dto.id, close_reason: "operator_closed" });
@@ -487,11 +498,12 @@ export function C2Workspace() {
       setKillTarget(null);
       void refreshAll();
     } catch (e) {
+      if (!mountedRef.current) return;
       const info = apiErrorToField(e, ["session"]);
       setKillTarget(null);
       toast.error(`${swt("c2.sessionKilledError")} ${info.message}`);
     } finally {
-      setKillBusy(false);
+      if (mountedRef.current) setKillBusy(false);
     }
   };
 
@@ -625,7 +637,7 @@ export function C2Workspace() {
               role="tab"
               id="c2-main-tab-sessions"
               aria-selected={activeTab === "sessions"}
-              aria-controls="c2-panel-sessions"
+              aria-controls={activeTab === "sessions" ? "c2-panel-sessions" : undefined}
               className={cn(
                 "flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs",
                 activeTab === "sessions" ? "bg-background shadow-sm" : "bg-muted/40",
@@ -641,7 +653,7 @@ export function C2Workspace() {
               role="tab"
               id="c2-main-tab-settings"
               aria-selected={activeTab === "settings"}
-              aria-controls="c2-panel-settings"
+              aria-controls={activeTab === "settings" ? "c2-panel-settings" : undefined}
               className={cn(
                 "flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs",
                 activeTab === "settings" ? "bg-background shadow-sm" : "bg-muted/40",

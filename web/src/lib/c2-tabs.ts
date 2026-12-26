@@ -6,7 +6,6 @@ import type { C2SessionDTO } from "./c2-types.ts";
 
 export const C2_TABS_STORAGE_KEY = "artifex.c2.tabs.v1";
 export const C2_RAIL_STORAGE_KEY = "artifex.c2.rail.v1";
-export const C2_MAX_OPEN_TABS = 12;
 export const C2_PHONE_PEEK_HEIGHT = 56;
 export const C2_RAIL_COLLAPSED_WIDTH = 48;
 export const C2_RAIL_DEFAULT_WIDTH = 320;
@@ -28,6 +27,15 @@ export function parseSessionId(raw: unknown): number | null {
   return raw;
 }
 
+export function guardStorageGet(key: string): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 // parseStoredTabs accepts only the versioned object written by this app and
 // drops invalid or duplicate ids instead of trusting browser storage.
 export function parseStoredTabs(raw: string | null | undefined): number[] {
@@ -42,7 +50,7 @@ export function parseStoredTabs(raw: string | null | undefined): number[] {
       const id = parseSessionId(value);
       if (id !== null && !out.includes(id)) out.push(id);
     }
-    return out.slice(-C2_MAX_OPEN_TABS);
+    return out;
   } catch {
     return [];
   }
@@ -54,13 +62,13 @@ export function serializeStoredTabs(ids: number[]): string {
     const valid = parseSessionId(id);
     if (valid !== null && !clean.includes(valid)) clean.push(valid);
   }
-  return JSON.stringify({ version: 1, sessionIds: clean.slice(-C2_MAX_OPEN_TABS) });
+  return JSON.stringify({ version: 1, sessionIds: clean });
 }
 
 export function addOpenTab(ids: number[], id: number): number[] {
   const valid = parseSessionId(id);
   if (valid === null || ids.includes(valid)) return ids;
-  return [...ids, valid].slice(-C2_MAX_OPEN_TABS);
+  return [...ids, valid];
 }
 
 export function removeOpenTab(ids: number[], id: number): number[] {

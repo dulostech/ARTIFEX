@@ -53,13 +53,14 @@ interface C2AgentRailProps {
 function railStatus(
   dto: C2SessionDTO | null,
   pausedHint: boolean,
+  hasAgentActivity: boolean,
 ): { key: "c2.agentStopped" | "c2.agentPausedHint" | "c2.operatorFocusHint" | "c2.agentActive" | "c2.agentIdle"; tone: string } {
   if (!dto) return { key: "c2.agentIdle", tone: "bg-muted-foreground" };
   if (dto.agent_stopped) return { key: "c2.agentStopped", tone: "bg-red-500" };
   if (pausedHint) return { key: "c2.agentPausedHint", tone: "bg-amber-500" };
   if (dto.lease_holder === "browser") return { key: "c2.operatorFocusHint", tone: "bg-blue-500" };
-  if (dto.lease_holder === "agent") return { key: "c2.agentActive", tone: "bg-emerald-500" };
-  if (dto.live && dto.status === "active") return { key: "c2.agentActive", tone: "bg-emerald-500" };
+  if (dto.live && dto.status === "active" && (dto.lease_holder === "agent" || hasAgentActivity))
+    return { key: "c2.agentActive", tone: "bg-emerald-500" };
   return { key: "c2.agentIdle", tone: "bg-muted-foreground" };
 }
 
@@ -90,7 +91,7 @@ export function C2AgentRail({
   const tabState: "loading" | "live" | "closed" | "deleted" | "error" | null =
     selectedSlot?.state === "ready" ? (dto?.live && dto.status === "active" ? "live" : "closed") : (selectedSlot?.state ?? null);
   const live = !!dto && dto.live && dto.status === "active";
-  const status = railStatus(dto, pausedHint);
+  const status = railStatus(dto, pausedHint, agentEvents.length > 0);
   const activityRef = React.useRef<HTMLDivElement | null>(null);
   const dragRef = React.useRef<{ startY: number; startSnap: C2PhoneSnap; moved: boolean } | null>(null);
 

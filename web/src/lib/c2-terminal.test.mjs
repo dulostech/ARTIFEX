@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  C2_MAX_TERMINAL_INPUT_BYTES,
+  C2_TERMINAL_INPUT_CHUNK_BYTES,
+  C2_WS_FRAME_LIMIT_BYTES,
   C2TerminalSession,
   base64ToBytes,
   bytesToBase64,
@@ -97,7 +100,7 @@ test("terminal frames flow into the sink with ready/output/status handling", () 
   assert.equal(text(sink.output[0]), "hello\n");
   assert.equal(sock_sent(socket), 0);
   socket.handlers.onMessage(JSON.stringify({ type: "error", error: "boom" }));
-  assert.deepEqual(errors, ["boom"]);
+  assert.deepEqual(errors.at(-1), { code: "server_error", detail: "boom" });
   socket.handlers.onMessage(JSON.stringify({ type: "status", status: "closed", close_reason: "remote_eof" }));
   assert.equal(session.getStatus(), "closed");
   assert.equal(session.getCloseDetail(), "remote_eof");
@@ -150,16 +153,18 @@ test("user input sends base64 input frames; closed sessions reject input", () =>
   assert.equal(socket.sent.length, 1);
 });
 
-test("oversized input and malformed payloads surface errors without corrupting state", () => {
+test("oversized input and malformed payloads surface error codes without corrupting state", () => {
   const { session, socket, sink, errors } = makeSession({ maxInputBytes: 8 });
   session.connect();
   socket.handlers.onMessage(JSON.stringify({ type: "ready", session_id: 12, status: "active" }));
   assert.equal(session.sendInput(new Uint8Array(9)), false);
-  assert.match(errors.at(-1), /64 KiB|exceeds/);
+  assert.deepEqual(errors.at(-1), { code: "input_too_large", detail: "8" });
   socket.handlers.onMessage("{not json");
-  assert.equal(errors.at(-1), "invalid terminal message");
+  assert.deepEqual(errors.at(-1), { code: "invalid_message" });
   socket.handlers.onMessage(JSON.stringify({ type: "output", data: "***" }));
-  assert.equal(errors.at(-1), "invalid base64 payload");
+  assert.deepEqual(errors.at(-1), { code: "invalid_base64" });
+  socket.handlers.onMessage(JSON.stringify({ type: "output", data: 42 }));
+  assert.deepEqual(errors.at(-1), { code: "invalid_payload" });
   assert.equal(sink.output.length, 0);
 });
 
@@ -177,17 +182,81 @@ test("messages for another session id are ignored to prevent cross-session leaka
   assert.equal(agentEvents.length, 0);
 });
 
-test("socket close marks error status and disconnect suppresses it", () => {
+test("socket close marks error status without a hard-coded English detail and disconnect suppresses it", () => {
   const { session, socket, statuses } = makeSession();
   session.connect();
   socket.handlers.onClose({ code: 1006, reason: "network" });
   assert.equal(statuses.at(-1).status, "error");
   assert.equal(statuses.at(-1).detail, "network");
+  const bare = makeSession();
+  bare.session.connect();
+  bare.socket.handlers.onClose({ code: 1006, reason: "" });
+  assert.equal(bare.statuses.at(-1).detail, "");
   const second = makeSession();
   second.session.connect();
   second.session.disconnect();
   second.socket.handlers.onClose({ code: 1000, reason: "" });
   assert.equal(second.statuses.at(-1).status, "connecting");
+});
+
+test("websocket factory failure and socket errors use error codes", () => {
+  const sink = memorySink();
+  const errors = [];
+  const statuses = [];
+  const session = new C2TerminalSession({
+    sessionId: 1,
+    url: "ws://example.test/api/c2/sessions/1/terminal",
+    socketFactory: () => {
+      throw new Error("no socket");
+    },
+    sink,
+    events: {
+      onStatus: (status) => statuses.push(status),
+      onError: (error) => errors.push(error),
+    },
+  });
+  session.connect();
+  assert.deepEqual(errors.at(-1), { code: "websocket_unavailable" });
+  assert.equal(statuses.at(-1), "error");
+
+  const second = makeSession();
+  second.session.connect();
+  second.socket.handlers.onError();
+  assert.deepEqual(second.errors.at(-1), { code: "socket_error" });
+});
+
+test("64 KiB input round-trips through multiple frames whose JSON byte length stays under the 64 KiB server limit", () => {
+  const { session, socket, errors } = makeSession();
+  session.connect();
+  socket.handlers.onMessage(JSON.stringify({ type: "ready", session_id: 12, status: "active" }));
+  const raw = new Uint8Array(C2_MAX_TERMINAL_INPUT_BYTES);
+  for (let i = 0; i < raw.length; i++) raw[i] = i % 251;
+  assert.equal(session.sendInput(raw), true);
+  assert.equal(errors.length, 0);
+  assert.ok(socket.sent.length > 1, "64 KiB input must be split across multiple frames");
+  assert.equal(socket.sent.length, Math.ceil(raw.length / C2_TERMINAL_INPUT_CHUNK_BYTES));
+  const decoded = [];
+  for (const frame of socket.sent) {
+    const byteLength = Buffer.byteLength(frame, "utf8");
+    assert.ok(
+      byteLength <= C2_WS_FRAME_LIMIT_BYTES,
+      `frame ${byteLength} bytes exceeds ${C2_WS_FRAME_LIMIT_BYTES}`,
+    );
+    const parsed = JSON.parse(frame);
+    assert.equal(parsed.type, "input");
+    const bytes = base64ToBytes(parsed.data);
+    assert.ok(bytes.length <= C2_TERMINAL_INPUT_CHUNK_BYTES);
+    decoded.push(...bytes);
+  }
+  assert.equal(decoded.length, raw.length);
+  assert.deepEqual(Uint8Array.from(decoded), raw);
+  // The largest raw chunk allowed per frame must also fit in a single JSON frame.
+  const maxChunk = bytesToBase64(new Uint8Array(C2_TERMINAL_INPUT_CHUNK_BYTES));
+  const worstFrame = JSON.stringify({ type: "input", data: maxChunk });
+  assert.ok(Buffer.byteLength(worstFrame, "utf8") <= C2_WS_FRAME_LIMIT_BYTES);
+  // Inputs above the per-call limit are rejected and reported with the actual limit.
+  assert.equal(session.sendInput(new Uint8Array(C2_MAX_TERMINAL_INPUT_BYTES + 1)), false);
+  assert.deepEqual(errors.at(-1), { code: "input_too_large", detail: String(C2_MAX_TERMINAL_INPUT_BYTES) });
 });
 
 test("terminal preview strips ANSI, control characters, and truncates", () => {

@@ -56,6 +56,13 @@ export function draftFromGlobalSettings(settings: C2GlobalSettings): C2GlobalDra
   };
 }
 
+// c2GlobalDraftEqual detects unsaved edits against the last synced server
+// settings so pristine drafts can follow external meta updates without
+// overwriting an operator's in-progress edits.
+export function c2GlobalDraftEqual(a: C2GlobalDraft, b: C2GlobalDraft): boolean {
+  return C2_GLOBAL_FIELDS.every((field) => a[field] === b[field]);
+}
+
 function isIPv4(host: string): boolean {
   const parts = host.split(".");
   if (parts.length !== 4) return false;
