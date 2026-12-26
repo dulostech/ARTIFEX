@@ -1070,7 +1070,6 @@ func (s *Server) Handler() http.Handler {
 	// same-origin check for cookie-auth mutations, no-store on token responses.
 	mux.HandleFunc("GET /api/c2/meta", s.c2API(s.c2Meta))
 	mux.HandleFunc("PUT /api/c2/settings", s.c2API(s.c2PutSettings))
-	mux.HandleFunc("GET /api/c2/tasks/{task_id}/settings", s.c2API(s.c2GetTaskSettings))
 	mux.HandleFunc("PUT /api/c2/tasks/{task_id}/settings", s.c2API(s.c2PutTaskSettings))
 	mux.HandleFunc("POST /api/c2/listeners/start", s.c2API(s.c2ListenerStart))
 	mux.HandleFunc("POST /api/c2/listeners/stop", s.c2API(s.c2ListenerStop))

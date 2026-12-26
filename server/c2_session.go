@@ -310,14 +310,20 @@ func (m *c2Manager) newLiveSession(st *c2ListenerState, row *db.C2Session, trans
 	if transcriptPath != "" {
 		f, err := openC2Transcript(transcriptPath, m.maxTranscriptBytes, red)
 		if err != nil {
-			log.Printf("[c2] session %d transcript open failed: %v", row.ID, err)
-		} else {
-			tr.f = f
-			openedPath = transcriptPath
-			if err := m.pg.SetC2SessionTranscriptPath(row.ID, openedPath); err != nil {
-				log.Printf("[c2] session %d transcript path persist failed: %v", row.ID, err)
-			}
+			return nil, fmt.Errorf("open transcript: %w", err)
 		}
+		if m.pg == nil {
+			_ = f.Close()
+			_ = os.Remove(transcriptPath)
+			return nil, errors.New("database unavailable")
+		}
+		if err := m.pg.SetC2SessionTranscriptPath(row.ID, transcriptPath); err != nil {
+			_ = f.Close()
+			_ = os.Remove(transcriptPath)
+			return nil, fmt.Errorf("persist transcript path: %w", err)
+		}
+		tr.f = f
+		openedPath = transcriptPath
 	}
 	now := m.nowFn()
 	live := &c2LiveSession{
@@ -645,14 +651,16 @@ func (m *c2Manager) sessionDTO(row *db.C2Session) map[string]any {
 		findingIDs = []int64{}
 	}
 	dto := map[string]any{
-		"id":                 row.ID,
-		"task_id":            row.TaskID,
-		"asset_id":           row.AssetID,
-		"foothold_id":        row.FootholdID,
-		"channel":            row.Channel,
-		"origin":             row.Origin,
-		"status":             row.Status,
-		"close_reason":       row.CloseReason,
+		"id":           row.ID,
+		"task_id":      row.TaskID,
+		"asset_id":     row.AssetID,
+		"foothold_id":  row.FootholdID,
+		"channel":      row.Channel,
+		"origin":       row.Origin,
+		"status":       row.Status,
+		"close_reason": row.CloseReason,
+		// Relay peer address observed by the listener; best-effort hint only,
+		// never used for authorization.
 		"peer_addr":          row.PeerAddr,
 		"peer_hostname_hint": row.PeerHostnameHint,
 		"lease_holder":       row.LeaseHolder,

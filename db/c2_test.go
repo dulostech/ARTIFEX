@@ -379,6 +379,36 @@ func TestC2TaskTokenLifecycleAndAAD(t *testing.T) {
 	if err := d.SetC2TaskMaxSessions(t2.ID, 4); !errors.Is(err, ErrC2TaskNotFound) {
 		t.Fatalf("soft-deleted task settings err=%v", err)
 	}
+	if _, err := d.GetC2TaskToken(t2.ID); !errors.Is(err, ErrC2TaskNotFound) {
+		t.Fatalf("soft-deleted task token get err=%v", err)
+	}
+
+	// Archived tasks (archive compaction sets both archived_at and deleted_at)
+	// keep their C2 token resolvable until final archive deletion removes the row.
+	if _, err := d.Exec(`UPDATE tasks SET archived_at=now() WHERE id=$1`, t2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.C2TaskExists(t2.ID); err != nil || !ok {
+		t.Fatalf("archived C2TaskExists = %v err=%v", ok, err)
+	}
+	if id, err := d.LookupC2TaskByTokenHash(C2TokenHash(token2b)); err != nil || id != t2.ID {
+		t.Fatalf("archived token lookup = %d err=%v", id, err)
+	}
+	if got, err := d.GetC2TaskToken(t2.ID); err != nil || got != token2b {
+		t.Fatalf("archived task token get err=%v match=%v", err, got == token2b)
+	}
+	if err := d.SetC2TaskMaxSessions(t2.ID, 4); err != nil {
+		t.Fatalf("archived task settings: %v", err)
+	}
+	if _, err := d.Exec(`DELETE FROM tasks WHERE id=$1`, t2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.C2TaskExists(t2.ID); err != nil || ok {
+		t.Fatalf("hard-deleted C2TaskExists = %v err=%v", ok, err)
+	}
+	if _, err := d.LookupC2TaskByTokenHash(C2TokenHash(token2b)); !errors.Is(err, ErrC2TokenInvalid) {
+		t.Fatalf("hard-deleted task token lookup err=%v", err)
+	}
 
 	// Master key unavailable fails closed.
 	d.SetCredentialVault(nil)

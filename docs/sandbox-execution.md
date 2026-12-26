@@ -154,6 +154,23 @@ exactly the `docker-compose.sandbox.yml` grants (`SYS_ADMIN`, `NET_ADMIN`,
 unconfined seccomp/AppArmor/system paths, host cgroup namespace,
 `/sys/fs/cgroup` rw).
 
+## C2 listener sandbox
+
+When C2-lite is started, the raw TCP listener runs in a dedicated long-lived
+nested-Podman container on an `--internal` network with a read-only rootfs,
+`--cap-drop ALL`, `no-new-privileges`, and only a per-start runtime directory
+mounted for the control Unix socket and secret. Startup is fail-closed with no
+host-listener fallback: the app container binds the configured `listen_port` and
+relays target TCP connections through the dual-homed egress relay hop into the
+listener container.
+
+Because target TCP passes through the app/egress relay, the listener observes
+the egress relay's peer address rather than the target's real IP (unless PROXY
+protocol or trusted peer metadata is added). Session `peer_addr` is a
+best-effort hint only and must never be used for authorization; failed-handshake
+per-IP rate limiting also collapses into the relay peer IP bucket without
+trusted peer metadata.
+
 ## Limitations
 
 - **Host fallback removes containment.** Any sandbox start failure executes on

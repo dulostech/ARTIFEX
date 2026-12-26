@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sebastianmkk/artifex/c2listener"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/sandbox"
 )
@@ -25,13 +26,9 @@ import (
 // C2-lite fixed MVP limits. These are intentionally constants rather than extra
 // UI settings.
 const (
-	c2MaxTokenLine         = 512
-	c2HandshakeDeadline    = 5 * time.Second
 	c2FailedRatePerMinute  = 20
 	c2RateWindow           = time.Minute
 	c2MaxWSFrame           = 64 * 1024
-	c2MaxSessionRead       = 256 * 1024
-	c2MaxWait              = 30 * time.Second
 	c2ScrollbackCap        = 256 * 1024
 	c2TranscriptCap        = 64 * 1024 * 1024
 	c2WSOutputChunk        = 32 * 1024
@@ -48,6 +45,10 @@ const (
 	c2MaxAttachFindings    = 100
 )
 
+// c2HandshakeDeadline references c2listener.HandshakeDeadline as its single
+// source of truth.
+var c2HandshakeDeadline = c2listener.HandshakeDeadline
+
 // Global settings are stored under existing ARTIFEX settings keys (no task_id).
 const (
 	c2SettingEnabled         = "c2.enabled"
@@ -59,6 +60,11 @@ const (
 )
 
 // C2GlobalSettings is the single instance-wide listener configuration.
+//
+// Enabled is the persisted opt-in flag; PUT /api/c2/settings with enabled=true
+// only persists the flag and does not start the listener (only Start Listener
+// starts it), so requireEnabled reflects the persisted flag while
+// listener.running may be false.
 type C2GlobalSettings struct {
 	Enabled            bool   `json:"enabled"`
 	ListenPort         int    `json:"listen_port"`
@@ -303,7 +309,9 @@ func (s *Server) ensureC2() *c2Manager {
 
 // initC2Runtime wires startup cleanup in New: stale runtime state is ephemeral,
 // so any active metadata row left by a previous process is marked
-// server_restart and the listener is not auto-recovered.
+// server_restart and the listener is not auto-recovered. The startup sweep is
+// the task-cleanup sweep referenced by the plan (there is no periodic sweeper
+// in Phase 0).
 func (s *Server) initC2Runtime() {
 	if s.m == nil || s.m.pg == nil {
 		return
@@ -344,8 +352,8 @@ func (m *c2Manager) sweepOrphanEvidence() (taskDirs, files int64) {
 		if perr != nil || taskID <= 0 {
 			continue
 		}
-		var exists bool
-		if err := m.pg.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&exists); err != nil {
+		exists, err := m.pg.C2TaskExists(taskID)
+		if err != nil {
 			continue
 		}
 		dir := filepath.Join(root, ent.Name())
@@ -382,7 +390,10 @@ func (m *c2Manager) sweepOrphanEvidence() (taskDirs, files int64) {
 	return taskDirs, files
 }
 
-// c2Enabled reports the persisted opt-in flag.
+// c2Enabled reports the persisted opt-in flag. PUT /api/c2/settings with
+// enabled=true persists this flag without starting the listener (only Start
+// Listener starts it), so c2Enabled()/requireEnabled may be true while
+// listener.running is false.
 func (m *c2Manager) c2Enabled() bool {
 	if m.pg == nil {
 		return false
@@ -428,6 +439,10 @@ func c2RandomSecret() (string, error) {
 }
 
 // c2RateLimiter enforces 20 failed handshakes/min/IP with throttled log events.
+// Because target TCP passes through the app/egress relay, the listener observes
+// the egress relay's IP rather than the target's real IP; all handshakes
+// collapse into one per-IP bucket unless the relay supplies trusted peer
+// metadata (e.g. PROXY protocol).
 type c2RateLimiter struct {
 	mu      sync.Mutex
 	events  map[string][]time.Time
@@ -438,6 +453,9 @@ func newC2RateLimiter() *c2RateLimiter {
 	return &c2RateLimiter{events: map[string][]time.Time{}, lastLog: map[string]time.Time{}}
 }
 
+// c2PeerIP extracts the host IP from peerAddr for rate limiting. Through the
+// app/egress relay without trusted peer metadata, peerAddr is the relay's
+// address so failed-handshake rate limiting collapses into one bucket.
 func c2PeerIP(peerAddr string) string {
 	peerAddr = strings.TrimSpace(peerAddr)
 	if peerAddr == "" {

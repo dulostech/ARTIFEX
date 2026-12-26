@@ -427,15 +427,28 @@ func TestC2SettingsMetaValidationAndAuth(t *testing.T) {
 		meta.Settings.GlobalMaxSessions != 64 || meta.Settings.IdleTimeoutSeconds != 120 || meta.Settings.Enabled {
 		t.Fatalf("settings not persisted: %+v", meta.Settings)
 	}
-	if meta.Limits["max_sessions_limit"].(float64) != 16 || meta.Limits["scrollback_bytes"].(float64) != 256*1024 {
+	if meta.Limits["max_sessions_limit"].(float64) != 16 ||
+		meta.Limits["scrollback_bytes"].(float64) != 256*1024 ||
+		meta.Limits["transcript_bytes"].(float64) != 64*1024*1024 ||
+		meta.Limits["handshake_deadline_secs"].(float64) != 5 {
 		t.Fatalf("limits = %v", meta.Limits)
 	}
 
-	// Per-task settings: defaults, validation, persistence.
+	// Per-task settings: defaults via meta?task_id, validation, persistence.
 	task := e.createTask(t, "c2-settings-task")
-	w = e.req("GET", "/api/c2/tasks/"+task.ID+"/settings", "")
-	e.mustJSON(w, 200, nil)
 	taskIDStr := task.ID
+	var taskMeta struct {
+		Task struct {
+			TaskID      int64  `json:"task_id"`
+			MaxSessions int    `json:"max_sessions"`
+			TokenStatus string `json:"token_status"`
+		} `json:"task"`
+	}
+	w = e.req("GET", "/api/c2/meta?task_id="+taskIDStr, "")
+	e.mustJSON(w, 200, &taskMeta)
+	if taskMeta.Task.TaskID != task.N || taskMeta.Task.MaxSessions != db.C2DefaultMaxSessions || taskMeta.Task.TokenStatus != "active" {
+		t.Fatalf("default task meta = %+v", taskMeta.Task)
+	}
 	for _, tc := range []struct {
 		body  string
 		field string
@@ -460,23 +473,18 @@ func TestC2SettingsMetaValidationAndAuth(t *testing.T) {
 	}
 	w = e.req("PUT", "/api/c2/tasks/"+taskIDStr+"/settings", `{"max_sessions":16}`)
 	e.mustJSON(w, 200, nil)
-	w = e.req("GET", "/api/c2/tasks/"+taskIDStr+"/settings", "")
-	var ts struct {
-		TaskID      int64  `json:"task_id"`
-		MaxSessions int    `json:"max_sessions"`
-		TokenStatus string `json:"token_status"`
-	}
-	e.mustJSON(w, 200, &ts)
-	if ts.MaxSessions != 16 || ts.TokenStatus != "active" || ts.TaskID != task.N {
-		t.Fatalf("task settings = %+v", ts)
+	w = e.req("GET", "/api/c2/meta?task_id="+taskIDStr, "")
+	e.mustJSON(w, 200, &taskMeta)
+	if taskMeta.Task.MaxSessions != 16 || taskMeta.Task.TokenStatus != "active" || taskMeta.Task.TaskID != task.N {
+		t.Fatalf("task meta after PUT = %+v", taskMeta.Task)
 	}
 	w = e.req("PUT", "/api/c2/tasks/99999999/settings", `{"max_sessions":4}`)
 	if w.Code != 404 {
 		t.Fatalf("missing task settings code=%d body=%s", w.Code, w.Body.String())
 	}
-	w = e.req("GET", "/api/c2/tasks/99999999/settings", "")
+	w = e.req("GET", "/api/c2/meta?task_id=99999999", "")
 	if w.Code != 404 {
-		t.Fatalf("missing task GET settings code=%d", w.Code)
+		t.Fatalf("missing task meta code=%d body=%s", w.Code, w.Body.String())
 	}
 
 	// Auth: invalid/absent JWT -> 401.
@@ -680,5 +688,56 @@ func TestC2TokenAPIAndAudit(t *testing.T) {
 	}
 	if _, err := e.m.TokenForAgent("planner", task.N); !errors.Is(err, ErrC2AgentDenied) {
 		t.Fatalf("planner token err=%v", err)
+	}
+}
+
+func TestC2FixedDefaults(t *testing.T) {
+	if c2listener.MaxTokenLine != 512 {
+		t.Fatalf("c2listener.MaxTokenLine = %d, want 512", c2listener.MaxTokenLine)
+	}
+	if c2listener.HandshakeDeadline != 5*time.Second {
+		t.Fatalf("c2listener.HandshakeDeadline = %v, want 5s", c2listener.HandshakeDeadline)
+	}
+	if c2HandshakeDeadline != c2listener.HandshakeDeadline {
+		t.Fatalf("c2HandshakeDeadline = %v, want %v", c2HandshakeDeadline, c2listener.HandshakeDeadline)
+	}
+	if c2ScrollbackCap != 256*1024 {
+		t.Fatalf("c2ScrollbackCap = %d, want %d", c2ScrollbackCap, 256*1024)
+	}
+	if c2TranscriptCap != 64*1024*1024 {
+		t.Fatalf("c2TranscriptCap = %d, want %d", c2TranscriptCap, 64*1024*1024)
+	}
+	if c2MaxWSFrame != 64*1024 {
+		t.Fatalf("c2MaxWSFrame = %d, want %d", c2MaxWSFrame, 64*1024)
+	}
+	m := newC2Manager(&Server{m: &Manager{}})
+	if m.maxTranscriptBytes != 64*1024*1024 {
+		t.Fatalf("newC2Manager.maxTranscriptBytes = %d, want %d", m.maxTranscriptBytes, 64*1024*1024)
+	}
+	if m.scrollbackCap != 256*1024 {
+		t.Fatalf("newC2Manager.scrollbackCap = %d, want %d", m.scrollbackCap, 256*1024)
+	}
+}
+
+func TestC2NewLiveSessionFailsWhenTranscriptParentUncreatable(t *testing.T) {
+	m := newC2Manager(&Server{m: &Manager{}})
+	st := &c2ListenerState{}
+	row := &db.C2Session{ID: 42, TaskID: 7, PeerAddr: "127.0.0.1:41000"}
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(blocker, "tasks", "7", "42.log")
+
+	live, err := m.newLiveSession(st, row, badPath, "c2t_testtoken")
+	if err == nil {
+		t.Fatal("expected error when transcript parent cannot be created, got nil")
+	}
+	if live != nil {
+		t.Fatalf("expected nil live session on error, got %+v", live)
+	}
+	if got := m.getLiveSession(row.ID); got != nil {
+		t.Fatalf("failed newLiveSession registered session %d in manager", row.ID)
 	}
 }

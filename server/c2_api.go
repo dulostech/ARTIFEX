@@ -53,12 +53,28 @@ func sameOriginC2Request(r *http.Request) bool {
 	return false
 }
 
+// requireEnabled checks the persisted C2 enabled flag. PUT /api/c2/settings
+// with enabled=true persists the flag without starting the listener (only
+// POST /api/c2/listeners/start starts it), so requireEnabled may succeed while
+// listener.running is false.
 func (m *c2Manager) requireEnabled(w http.ResponseWriter) bool {
 	if m.c2Enabled() {
 		return true
 	}
 	writeC2FieldError(w, http.StatusConflict, "enabled", "C2 is disabled")
 	return false
+}
+
+func decodeC2JSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("trailing data after JSON value")
+	}
+	return nil
 }
 
 func writeC2FieldError(w http.ResponseWriter, status int, field, msg string) {
@@ -81,32 +97,32 @@ func writeC2DBError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) c2TaskPath(w http.ResponseWriter, r *http.Request) (int64, *db.Task, bool) {
+func (s *Server) c2TaskPath(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	raw, ok := canonicalTaskID(r.PathValue("task_id"))
 	if !ok {
 		writeC2FieldError(w, http.StatusBadRequest, "task_id", "invalid task id")
-		return 0, nil, false
+		return 0, false
 	}
 	taskID, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || taskID <= 0 {
 		writeC2FieldError(w, http.StatusBadRequest, "task_id", "invalid task id")
-		return 0, nil, false
+		return 0, false
 	}
 	m := s.ensureC2()
 	if m.pg == nil {
 		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
-		return 0, nil, false
+		return 0, false
 	}
-	task, err := m.pg.GetTask(taskID)
+	exists, err := m.pg.C2TaskExists(taskID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
-		return 0, nil, false
+		return 0, false
 	}
-	if task == nil {
+	if !exists {
 		writeC2FieldError(w, http.StatusNotFound, "task_id", "task not found")
-		return 0, nil, false
+		return 0, false
 	}
-	return taskID, task, true
+	return taskID, true
 }
 
 func (s *Server) c2SessionPath(w http.ResponseWriter, r *http.Request) (*db.C2Session, bool) {
@@ -162,12 +178,12 @@ func (s *Server) c2Meta(w http.ResponseWriter, r *http.Request) {
 			writeC2FieldError(w, http.StatusBadRequest, "task_id", "invalid task id")
 			return
 		}
-		task, err := m.pg.GetTask(taskID)
+		exists, err := m.pg.C2TaskExists(taskID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		if task == nil {
+		if !exists {
 			writeC2FieldError(w, http.StatusNotFound, "task_id", "task not found")
 			return
 		}
@@ -194,6 +210,9 @@ func (s *Server) c2Meta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// c2PutSettings updates persisted global C2 settings. Setting enabled=true
+// persists the opt-in flag without starting the listener (only Start Listener
+// starts it), whereas enabled=false stops any running listener immediately.
 func (s *Server) c2PutSettings(w http.ResponseWriter, r *http.Request) {
 	m := s.ensureC2()
 	if m.pg == nil {
@@ -291,34 +310,8 @@ func (s *Server) c2ListenerStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-func (s *Server) c2GetTaskSettings(w http.ResponseWriter, r *http.Request) {
-	taskID, _, ok := s.c2TaskPath(w, r)
-	if !ok {
-		return
-	}
-	m := s.ensureC2()
-	maxSessions, err := m.pg.GetC2TaskMaxSessions(taskID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	before, _ := m.pg.C2TaskTokenStatus(taskID)
-	tokenStatus, err := m.pg.EnsureC2TaskToken(taskID)
-	if err != nil {
-		tokenStatus = "error"
-	} else if before.Status == "missing" && tokenStatus == "active" {
-		m.audit("operator", "token_generate", taskID, 0, "ok", map[string]any{"reason": "lazy_backfill"})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"task_id":         taskID,
-		"max_sessions":    maxSessions,
-		"active_sessions": m.activeSessionsForTask(taskID),
-		"token_status":    tokenStatus,
-	})
-}
-
 func (s *Server) c2PutTaskSettings(w http.ResponseWriter, r *http.Request) {
-	taskID, _, ok := s.c2TaskPath(w, r)
+	taskID, ok := s.c2TaskPath(w, r)
 	if !ok {
 		return
 	}
@@ -353,7 +346,7 @@ func (s *Server) c2PutTaskSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) c2TokenGet(w http.ResponseWriter, r *http.Request) {
-	taskID, _, ok := s.c2TaskPath(w, r)
+	taskID, ok := s.c2TaskPath(w, r)
 	if !ok {
 		return
 	}
@@ -380,7 +373,7 @@ func (s *Server) c2TokenGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) c2TokenRegenerate(w http.ResponseWriter, r *http.Request) {
-	taskID, _, ok := s.c2TaskPath(w, r)
+	taskID, ok := s.c2TaskPath(w, r)
 	if !ok {
 		return
 	}
@@ -411,7 +404,7 @@ func (s *Server) c2TokenRegenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) c2TokenRevoke(w http.ResponseWriter, r *http.Request) {
-	taskID, _, ok := s.c2TaskPath(w, r)
+	taskID, ok := s.c2TaskPath(w, r)
 	if !ok {
 		return
 	}
@@ -508,6 +501,9 @@ func (s *Server) c2ListSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	// Session DTOs emit peer_addr as a best-effort hint only (it reflects the
+	// egress relay's peer address, not the target's real IP, and must never be
+	// used for authorization).
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, m.sessionDTO(row))
@@ -521,6 +517,7 @@ func (s *Server) c2GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := s.ensureC2()
+	// peer_addr in sessionDTO is the relay peer address (best-effort hint only).
 	writeJSON(w, http.StatusOK, m.sessionDTO(row))
 }
 
@@ -535,7 +532,7 @@ func (s *Server) c2SetLease(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LeaseHolder string `json:"lease_holder"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 4<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "lease_holder", "invalid request body")
 		return
 	}
@@ -584,7 +581,7 @@ func (s *Server) c2SetOrigin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Origin string `json:"origin"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 4<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "origin", "invalid request body")
 		return
 	}
@@ -637,7 +634,7 @@ func (s *Server) c2SetAsset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AssetID *int64 `json:"asset_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 4<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "asset_id", "invalid request body")
 		return
 	}
@@ -689,7 +686,7 @@ func (s *Server) c2SetFoothold(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		FootholdID *int64 `json:"foothold_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 4<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "foothold_id", "invalid request body")
 		return
 	}
@@ -747,7 +744,7 @@ func (s *Server) c2SetFindings(w http.ResponseWriter, r *http.Request) {
 		Attach []int64 `json:"attach"`
 		Detach []int64 `json:"detach"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 16<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "findings", "invalid request body")
 		return
 	}
@@ -818,7 +815,7 @@ func (s *Server) c2CreateFinding(w http.ResponseWriter, r *http.Request) {
 		Summary   string `json:"summary"`
 		Evidence  string `json:"evidence"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 128<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "finding", "invalid request body")
 		return
 	}
@@ -885,7 +882,7 @@ func (s *Server) c2SetHints(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PeerHostnameHint string `json:"peer_hostname_hint"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := decodeC2JSON(w, r, 4<<10, &req); err != nil {
 		writeC2FieldError(w, http.StatusBadRequest, "peer_hostname_hint", "invalid request body")
 		return
 	}

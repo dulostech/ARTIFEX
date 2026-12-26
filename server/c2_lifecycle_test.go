@@ -668,9 +668,38 @@ func TestC2SweepOrphanEvidenceRemovesStaleFiles(t *testing.T) {
 	if err := os.WriteFile(orphanSessionLog, []byte("orphan-session"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Archived task evidence (archived_at + deleted_at set) must survive the
+	// sweep; ordinary soft-deleted task evidence is treated as orphaned.
+	archivedTask := e.createTask(t, "c2-sweep-archived")
+	archivedSess, err := e.m.pg.CreateC2Session(archivedTask.N, "127.0.0.1:42000", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE tasks SET archived_at=now(), deleted_at=now() WHERE id=$1`, archivedTask.N); err != nil {
+		t.Fatal(err)
+	}
+	archivedDir := filepath.Join(e.m.evidenceRoot, "tasks", fmt.Sprint(archivedTask.N))
+	if err := os.MkdirAll(archivedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	archivedLog := filepath.Join(archivedDir, fmt.Sprintf("%d.log", archivedSess.ID))
+	if err := os.WriteFile(archivedLog, []byte("archived-keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	softDeletedTask := e.createTask(t, "c2-sweep-soft-deleted")
+	if _, err := e.m.pg.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, softDeletedTask.N); err != nil {
+		t.Fatal(err)
+	}
+	softDeletedDir := filepath.Join(e.m.evidenceRoot, "tasks", fmt.Sprint(softDeletedTask.N))
+	if err := os.MkdirAll(softDeletedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(softDeletedDir, "1.log"), []byte("soft-deleted-orphan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dirs, files := e.m.sweepOrphanEvidence()
-	if dirs != 1 {
-		t.Fatalf("orphan task dirs removed = %d want 1", dirs)
+	if dirs != 2 {
+		t.Fatalf("orphan task dirs removed = %d want 2", dirs)
 	}
 	if files != 1 {
 		t.Fatalf("orphan session files removed = %d want 1", files)
@@ -678,10 +707,354 @@ func TestC2SweepOrphanEvidenceRemovesStaleFiles(t *testing.T) {
 	if _, err := os.Stat(orphanTaskDir); !os.IsNotExist(err) {
 		t.Fatalf("orphan task dir survived: %v", err)
 	}
+	if _, err := os.Stat(softDeletedDir); !os.IsNotExist(err) {
+		t.Fatalf("soft-deleted task dir survived: %v", err)
+	}
+	if _, err := os.Stat(archivedDir); err != nil {
+		t.Fatalf("archived task dir removed: %v", err)
+	}
+	if _, err := os.Stat(archivedLog); err != nil {
+		t.Fatalf("archived session log removed: %v", err)
+	}
 	if _, err := os.Stat(orphanSessionLog); !os.IsNotExist(err) {
 		t.Fatalf("orphan session log survived: %v", err)
 	}
 	if _, err := os.Stat(goodPath); err != nil {
 		t.Fatalf("live transcript removed: %v", err)
+	}
+}
+
+func newC2RetentionTestEnv(t *testing.T) *c2TestEnv {
+	t.Helper()
+	s := credentialRetentionServer(t)
+	m := s.ensureC2()
+	ctl := installFakeC2Sandbox(t, m)
+	t.Cleanup(func() {
+		if s.c2 != nil {
+			s.c2.Close()
+		}
+	})
+	jwt, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &c2TestEnv{t: t, s: s, h: s.Handler(), jwt: jwt, m: m, ctl: ctl}
+}
+
+func TestC2TokenSurvivesTaskLifecycle(t *testing.T) {
+	e := newC2RetentionTestEnv(t)
+	task := e.createTask(t, "c2-token-lifecycle")
+	token := e.taskToken(t, task.N)
+	wantHash := db.C2TokenHash(token)
+
+	assertToken := func(stage string) {
+		t.Helper()
+		st, err := e.m.pg.C2TaskTokenStatus(task.N)
+		if err != nil || st.Status != "active" || st.Hash != wantHash {
+			t.Fatalf("%s: C2TaskTokenStatus = %+v err=%v", stage, st, err)
+		}
+		gotTaskID, err := e.m.pg.LookupC2TaskByTokenHash(wantHash)
+		if err != nil || gotTaskID != task.N {
+			t.Fatalf("%s: LookupC2TaskByTokenHash = %d err=%v, want %d", stage, gotTaskID, err, task.N)
+		}
+		gotTok, err := e.m.pg.GetC2TaskToken(task.N)
+		if err != nil || gotTok != token {
+			t.Fatalf("%s: GetC2TaskToken err=%v match=%v", stage, err, gotTok == token)
+		}
+		var meta struct {
+			Task struct {
+				TaskID      int64  `json:"task_id"`
+				MaxSessions int    `json:"max_sessions"`
+				TokenStatus string `json:"token_status"`
+			} `json:"task"`
+		}
+		w := e.req("GET", "/api/c2/meta?task_id="+task.ID, "")
+		e.mustJSON(w, 200, &meta)
+		if meta.Task.TokenStatus != "active" {
+			t.Fatalf("%s: meta token_status = %q, want active", stage, meta.Task.TokenStatus)
+		}
+		var tokResp struct {
+			Token       string `json:"token"`
+			TokenStatus string `json:"token_status"`
+		}
+		w = e.req("GET", "/api/c2/tasks/"+task.ID+"/token", "")
+		e.mustJSON(w, 200, &tokResp)
+		if tokResp.Token != token || tokResp.TokenStatus != "active" {
+			t.Fatalf("%s: GET token status=%q match=%v", stage, tokResp.TokenStatus, tokResp.Token == token)
+		}
+	}
+
+	// Listener is started before the transitions so every stage can prove a
+	// fresh handshake still works with the original token.
+	port := e.configureAndStart(t)
+
+	handshakeAndClose := func(stage string) {
+		t.Helper()
+		conn, sid := e.handshakeSession(t, port, token)
+		defer conn.Close()
+		w := e.req("POST", "/api/c2/sessions/"+fmtInt(sid)+"/close", "")
+		e.mustJSON(w, 200, nil)
+		e.waitActive(t, task.N, 0)
+	}
+
+	// Before transitions.
+	assertToken("initial")
+	handshakeAndClose("initial")
+
+	// Pause.
+	if err := e.s.m.pg.SetPaused(task.N, true); err != nil {
+		t.Fatalf("SetPaused: %v", err)
+	}
+	assertToken("paused")
+	handshakeAndClose("paused")
+
+	// Complete.
+	if err := e.s.m.pg.SetStatus(task.N, "done"); err != nil {
+		t.Fatalf("SetStatus(done): %v", err)
+	}
+	assertToken("done")
+	handshakeAndClose("done")
+
+	// Archive via real server worker path.
+	job, err := e.s.m.pg.QueueTaskArchive(task.N)
+	if err != nil {
+		t.Fatalf("QueueTaskArchive: %v", err)
+	}
+	if err := e.s.runOneTaskArchiveJob(); err != nil {
+		t.Fatalf("runOneTaskArchiveJob (archive): %v", err)
+	}
+	job, err = e.s.m.pg.GetTaskArchiveByTask(task.N)
+	if err != nil || job == nil || job.State != db.ArchiveReady {
+		t.Fatalf("archive job = %+v err=%v, want ready", job, err)
+	}
+	var archivedNotNull, deletedNotNull bool
+	if err := e.m.pg.QueryRow(`SELECT archived_at IS NOT NULL, deleted_at IS NOT NULL FROM tasks WHERE id=$1`, task.N).Scan(&archivedNotNull, &deletedNotNull); err != nil {
+		t.Fatalf("check archived task flags: %v", err)
+	}
+	if !archivedNotNull || !deletedNotNull {
+		t.Fatalf("archived task timestamps: archived_at_set=%v deleted_at_set=%v, want both true", archivedNotNull, deletedNotNull)
+	}
+	assertToken("archived")
+
+	// Exercise B1 server settings/meta path on archived task.
+	w := e.req("PUT", "/api/c2/tasks/"+task.ID+"/settings", `{"max_sessions":6}`)
+	e.mustJSON(w, 200, nil)
+	var archivedMeta struct {
+		Task struct {
+			TaskID      int64  `json:"task_id"`
+			MaxSessions int    `json:"max_sessions"`
+			TokenStatus string `json:"token_status"`
+		} `json:"task"`
+	}
+	w = e.req("GET", "/api/c2/meta?task_id="+task.ID, "")
+	e.mustJSON(w, 200, &archivedMeta)
+	if archivedMeta.Task.MaxSessions != 6 || archivedMeta.Task.TokenStatus != "active" {
+		t.Fatalf("archived meta = %+v, want max_sessions=6 token_status=active", archivedMeta.Task)
+	}
+	handshakeAndClose("archived")
+
+	// Restore via real server worker path.
+	restored, err := e.s.m.pg.QueueTaskArchiveRestore(job.ID)
+	if err != nil || restored == nil {
+		t.Fatalf("QueueTaskArchiveRestore: %+v err=%v", restored, err)
+	}
+	if err := e.s.runOneTaskArchiveJob(); err != nil {
+		t.Fatalf("runOneTaskArchiveJob (restore): %v", err)
+	}
+	var archivedIsNull, deletedIsNull bool
+	if err := e.m.pg.QueryRow(`SELECT archived_at IS NULL, deleted_at IS NULL FROM tasks WHERE id=$1`, task.N).Scan(&archivedIsNull, &deletedIsNull); err != nil {
+		t.Fatalf("check restored task flags: %v", err)
+	}
+	if !archivedIsNull || !deletedIsNull {
+		t.Fatalf("restored task timestamps: archived_at_null=%v deleted_at_null=%v, want both true", archivedIsNull, deletedIsNull)
+	}
+	assertToken("restored")
+	handshakeAndClose("restored")
+
+	// Stop -> Start non-rotation.
+	w = e.req("POST", "/api/c2/listeners/stop", "")
+	e.mustJSON(w, 200, nil)
+	assertToken("listener_stopped")
+
+	w = e.req("POST", "/api/c2/listeners/start", "")
+	e.mustJSON(w, 200, nil)
+	assertToken("listener_restarted")
+	handshakeAndClose("listener_restarted")
+}
+
+func TestC2InitC2RuntimeMarksStaleSessionsAndDisables(t *testing.T) {
+	runRoot := t.TempDir()
+	t.Setenv("ARTIFEX_C2_RUN_DIR", runRoot)
+	e := newC2TestEnv(t)
+
+	task := e.createTask(t, "c2-init-runtime")
+	row, err := e.m.pg.CreateC2Session(task.N, "127.0.0.1:41000", "")
+	if err != nil {
+		t.Fatalf("CreateC2Session: %v", err)
+	}
+	if err := e.m.pg.SetBool(c2SettingEnabled, true); err != nil {
+		t.Fatalf("SetBool enabled: %v", err)
+	}
+	if !e.m.c2Enabled() {
+		t.Fatal("expected c2Enabled() true before initC2Runtime")
+	}
+
+	staleRunDir := filepath.Join(runRoot, "run-stale")
+	if err := os.MkdirAll(staleRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleRunDir, "secret"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orphanDir := filepath.Join(e.m.evidenceRoot, "tasks", "99999999")
+	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphanDir, "1.log"), []byte("orphan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldWriter := log.Writer()
+	var logBuf c2LockedLogBuffer
+	log.SetOutput(&logBuf)
+	e.s.initC2Runtime()
+	log.SetOutput(oldWriter)
+
+	got, err := e.m.pg.GetC2Session(row.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetC2Session: %+v err=%v", got, err)
+	}
+	if got.Status != "closed" || got.CloseReason != "server_restart" || got.ClosedAt == nil {
+		t.Fatalf("stale session after initC2Runtime = %+v, want closed/server_restart with ClosedAt", got)
+	}
+	if e.m.c2Enabled() || e.m.pg.GetBool(c2SettingEnabled, false) {
+		t.Fatalf("c2 remained enabled after initC2Runtime")
+	}
+	if running, _ := e.m.listenerSnapshot()["running"].(bool); running {
+		t.Fatalf("listener unexpectedly running after initC2Runtime: %v", e.m.listenerSnapshot())
+	}
+	e.m.mu.Lock()
+	st := e.m.st
+	e.m.mu.Unlock()
+	if st != nil {
+		t.Fatalf("e.m.st != nil after initC2Runtime")
+	}
+	if _, err := os.Stat(staleRunDir); !os.IsNotExist(err) {
+		t.Fatalf("stale runtime dir survived initC2Runtime: %v", err)
+	}
+	if _, err := os.Stat(orphanDir); !os.IsNotExist(err) {
+		t.Fatalf("orphan evidence dir survived initC2Runtime: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), `"action":"startup_cleanup"`) {
+		t.Fatalf("startup audit log missing startup_cleanup: %s", logBuf.String())
+	}
+}
+
+func TestC2ArchiveFinalDeleteClosesLiveSessionsAndTranscripts(t *testing.T) {
+	e := newC2RetentionTestEnv(t)
+	port := e.configureAndStart(t)
+	task := e.createTask(t, "c2-archive-final-delete")
+	token := e.taskToken(t, task.N)
+
+	conn, sid := e.handshakeSession(t, port, token)
+	defer conn.Close()
+	live := e.m.getLiveSession(sid)
+	if live == nil {
+		t.Fatal("missing live session")
+	}
+	if _, err := conn.Write([]byte("archive-delete-transcript")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		live.mu.Lock()
+		n := live.bytesIn
+		live.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	live.mu.Lock()
+	gotBytes := live.bytesIn
+	live.mu.Unlock()
+	if gotBytes <= 0 {
+		t.Fatal("expected live.bytesIn > 0 before archive")
+	}
+	if live.transcriptPath == "" {
+		t.Fatal("expected non-empty live.transcriptPath")
+	}
+	transcriptPath := live.transcriptPath
+	if _, err := os.Stat(transcriptPath); err != nil {
+		t.Fatalf("transcript file missing before archive: %v", err)
+	}
+
+	// Pause and archive; live session must survive archive compaction.
+	if err := e.s.m.pg.SetPaused(task.N, true); err != nil {
+		t.Fatalf("SetPaused: %v", err)
+	}
+	job, err := e.s.m.pg.QueueTaskArchive(task.N)
+	if err != nil {
+		t.Fatalf("QueueTaskArchive: %v", err)
+	}
+	if err := e.s.runOneTaskArchiveJob(); err != nil {
+		t.Fatalf("runOneTaskArchiveJob (archive): %v", err)
+	}
+	job, err = e.s.m.pg.GetTaskArchiveByTask(task.N)
+	if err != nil || job == nil || job.State != db.ArchiveReady {
+		t.Fatalf("archive job = %+v err=%v, want ready", job, err)
+	}
+	if e.m.getLiveSession(sid) == nil {
+		t.Fatal("live session was closed during archive compaction")
+	}
+
+	// Final archive deletion closes live session, cascades DB rows, removes transcript dir.
+	oldWriter := log.Writer()
+	var logBuf c2LockedLogBuffer
+	log.SetOutput(&logBuf)
+	_, qerr := e.s.m.pg.QueueTaskArchiveDelete(job.ID)
+	var runErr error
+	if qerr == nil {
+		runErr = e.s.runOneTaskArchiveJob()
+	}
+	log.SetOutput(oldWriter)
+	if qerr != nil {
+		t.Fatalf("QueueTaskArchiveDelete: %v", qerr)
+	}
+	if runErr != nil {
+		t.Fatalf("runOneTaskArchiveJob (delete): %v", runErr)
+	}
+
+	var taskCount int
+	if err := e.m.pg.QueryRow(`SELECT count(*) FROM tasks WHERE id=$1`, task.N).Scan(&taskCount); err != nil || taskCount != 0 {
+		t.Fatalf("task count after final delete = %d err=%v, want 0", taskCount, err)
+	}
+	if rowNow, err := e.m.pg.GetC2Session(sid); err != nil || rowNow != nil {
+		t.Fatalf("GetC2Session after final delete = %+v err=%v, want nil", rowNow, err)
+	}
+	var sessCount int
+	if err := e.m.pg.QueryRow(`SELECT count(*) FROM c2_sessions WHERE task_id=$1`, task.N).Scan(&sessCount); err != nil || sessCount != 0 {
+		t.Fatalf("c2_sessions count after final delete = %d err=%v, want 0", sessCount, err)
+	}
+	if e.m.getLiveSession(sid) != nil {
+		t.Fatal("live session survived final archive delete")
+	}
+	c2WaitClosedWithReason(t, conn)
+	if _, err := os.Stat(transcriptPath); !os.IsNotExist(err) {
+		t.Fatalf("transcript file survived final archive delete: %v", err)
+	}
+	taskEvidenceDir := filepath.Join(e.m.evidenceRoot, "tasks", fmt.Sprint(task.N))
+	if _, err := os.Stat(taskEvidenceDir); !os.IsNotExist(err) {
+		t.Fatalf("task evidence dir survived final archive delete: %v", err)
+	}
+	logText := logBuf.String()
+	if !strings.Contains(logText, `"action":"task_c2_cleanup"`) {
+		t.Fatalf("audit log missing task_c2_cleanup: %s", logText)
+	}
+	if !strings.Contains(logText, `"action":"task_c2_cleanup","actor":"operator"`) {
+		t.Fatalf("audit log missing operator actor for manual archive delete: %s", logText)
+	}
+	if !strings.Contains(logText, `"close_reason":"task_deleted"`) {
+		t.Fatalf("audit log missing close_reason task_deleted: %s", logText)
 	}
 }

@@ -41,15 +41,24 @@ type C2TaskTokenStatus struct {
 
 // C2Session is one c2_sessions row plus its same-task finding links.
 type C2Session struct {
-	ID               int64
-	TaskID           int64
-	AssetID          *int64
-	FootholdID       *int64
-	Channel          string
-	Origin           string
-	Status           string
-	CloseReason      string
-	PeerAddr         string
+	ID          int64
+	TaskID      int64
+	AssetID     *int64
+	FootholdID  *int64
+	Channel     string
+	Origin      string
+	Status      string
+	CloseReason string
+	// PeerAddr is the TCP peer address observed by the sandboxed C2 listener.
+	// Because target TCP passes through the app/egress relay, this is the egress
+	// relay's address rather than the target's real IP (unless the relay adds
+	// PROXY protocol or trusted peer metadata). Treat it as a best-effort hint
+	// only — never use it for authorization. Failed-handshake per-IP rate
+	// limiting also keys on this relay peer address, collapsing all handshakes
+	// into one bucket unless the relay supplies a trusted peer header.
+	PeerAddr string
+	// PeerHostnameHint is an operator-supplied best-effort hostname hint; never
+	// use it for authorization.
 	PeerHostnameHint string
 	TranscriptPath   string
 	LeaseHolder      string
@@ -102,9 +111,13 @@ func (d *DB) c2OpenToken(taskID int64, ciphertext string) (string, error) {
 	return string(plain), nil
 }
 
-func (d *DB) c2TaskExists(taskID int64) (bool, error) {
+// C2TaskExists reports whether a task exists for C2 purposes. Live tasks and
+// archived tasks (where archive compaction sets both archived_at and deleted_at)
+// remain resolvable until final archive deletion; ordinary soft-deleted tasks
+// (deleted_at IS NOT NULL with archived_at IS NULL) return false.
+func (d *DB) C2TaskExists(taskID int64) (bool, error) {
 	var ok bool
-	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&ok); err != nil {
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND (deleted_at IS NULL OR archived_at IS NOT NULL))`, taskID).Scan(&ok); err != nil {
 		return false, err
 	}
 	return ok, nil
@@ -115,6 +128,13 @@ func (d *DB) c2TaskExists(taskID int64) (bool, error) {
 // The returned status is active or revoked.
 func (d *DB) EnsureC2TaskToken(taskID int64) (status string, err error) {
 	if taskID <= 0 {
+		return "", ErrC2TaskNotFound
+	}
+	ok, err := d.C2TaskExists(taskID)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
 		return "", ErrC2TaskNotFound
 	}
 	var hash sql.NullString
@@ -130,7 +150,7 @@ func (d *DB) EnsureC2TaskToken(taskID int64) (status string, err error) {
 		}
 		res, ierr := d.Exec(`
 INSERT INTO c2_task_tokens(task_id, token_hash, token_ciphertext)
-SELECT $1, $2, $3 FROM tasks WHERE id=$1 AND deleted_at IS NULL
+SELECT $1, $2, $3 FROM tasks WHERE id=$1 AND (deleted_at IS NULL OR archived_at IS NOT NULL)
 ON CONFLICT (task_id) DO NOTHING`, taskID, C2TokenHash(token), cipher)
 		if ierr != nil {
 			return "", ierr
@@ -160,7 +180,7 @@ ON CONFLICT (task_id) DO NOTHING`, taskID, C2TokenHash(token), cipher)
 // plaintext exactly once to the caller. The database stores only the hash and
 // AES-256-GCM ciphertext bound to the task id.
 func (d *DB) GenerateC2TaskToken(taskID int64) (string, error) {
-	ok, err := d.c2TaskExists(taskID)
+	ok, err := d.C2TaskExists(taskID)
 	if err != nil {
 		return "", err
 	}
@@ -189,7 +209,7 @@ SET token_hash=EXCLUDED.token_hash, token_ciphertext=EXCLUDED.token_ciphertext, 
 // RevokeC2TaskToken clears the active token while preserving a revoked row so
 // lazy backfill does not silently resurrect a revoked token.
 func (d *DB) RevokeC2TaskToken(taskID int64) error {
-	ok, err := d.c2TaskExists(taskID)
+	ok, err := d.C2TaskExists(taskID)
 	if err != nil {
 		return err
 	}
@@ -257,8 +277,9 @@ func (d *DB) C2TaskTokenStatus(taskID int64) (C2TaskTokenStatus, error) {
 	return out, nil
 }
 
-// LookupC2TaskByTokenHash resolves a presented token hash to its task. Missing,
-// revoked, or deleted-task tokens yield ErrC2TokenInvalid.
+// LookupC2TaskByTokenHash resolves a presented token hash to its task. Archived
+// tasks stay resolvable until final archive deletion; missing, revoked, or
+// soft-deleted (non-archived) task tokens yield ErrC2TokenInvalid.
 func (d *DB) LookupC2TaskByTokenHash(hash string) (int64, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if len(hash) != 64 {
@@ -267,7 +288,7 @@ func (d *DB) LookupC2TaskByTokenHash(hash string) (int64, error) {
 	var taskID int64
 	err := d.QueryRow(`
 SELECT t.task_id FROM c2_task_tokens t
-JOIN tasks k ON k.id=t.task_id AND k.deleted_at IS NULL
+JOIN tasks k ON k.id=t.task_id AND (k.deleted_at IS NULL OR k.archived_at IS NOT NULL)
 WHERE t.token_hash=$1`, hash).Scan(&taskID)
 	if err == sql.ErrNoRows {
 		return 0, ErrC2TokenInvalid
@@ -296,7 +317,7 @@ func (d *DB) SetC2TaskMaxSessions(taskID int64, max int) error {
 	if max < 1 || max > C2MaxSessionsLimit {
 		return locale.NewError("max_sessions must be between 1 and 16")
 	}
-	ok, err := d.c2TaskExists(taskID)
+	ok, err := d.C2TaskExists(taskID)
 	if err != nil {
 		return err
 	}
@@ -310,6 +331,13 @@ ON CONFLICT (task_id) DO UPDATE SET max_sessions=EXCLUDED.max_sessions, updated_
 }
 
 // CreateC2Session inserts a new active session row with origin unknown.
+//
+// Because target TCP passes through the app/egress relay, peerAddr is the
+// egress relay's address rather than the target's real IP (unless the relay
+// supplies PROXY protocol/trusted peer metadata). It is recorded as a
+// best-effort hint only and must never be used for authorization; failed
+// handshake per-IP rate limiting also collapses to the relay peer address
+// without trusted peer metadata.
 func (d *DB) CreateC2Session(taskID int64, peerAddr, transcriptPath string) (*C2Session, error) {
 	out := &C2Session{}
 	err := d.QueryRow(`

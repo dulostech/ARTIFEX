@@ -212,7 +212,7 @@ func StartC2Listener(ctx context.Context, cfg Config, opts C2ListenerOptions) (l
 	l.relayDone = relayDone
 	go func() {
 		defer close(relayDone)
-		if err := egress.RelayListener(opts.AppListener, hopAddr); err != nil && opts.OnRelayError != nil {
+		if err := egress.RelayListenerRetry(opts.AppListener, hopAddr, 1500*time.Millisecond); err != nil && opts.OnRelayError != nil {
 			opts.OnRelayError(err)
 		}
 	}()

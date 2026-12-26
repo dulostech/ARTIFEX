@@ -494,6 +494,12 @@ func (m *c2Manager) handleControlAuth(st *c2ListenerState, f c2proto.Frame) {
 	if err := c2proto.UnmarshalPayload(f.Payload, &req); err != nil {
 		return
 	}
+	// Because target TCP passes through the app/egress relay, req.PeerAddr is
+	// the egress relay's address rather than the target's real IP (unless the
+	// relay supplies PROXY protocol or trusted peer metadata). Treat peer_addr
+	// as a best-effort hint only — never use it for authorization — and note
+	// that the per-IP failed-handshake rate limiter keys on this relay peer IP
+	// (collapsing handshakes into one bucket without trusted peer metadata).
 	peer := truncateC2String(strings.TrimSpace(req.PeerAddr), 128)
 	ip := c2PeerIP(peer)
 	m.lifecycleMu.Lock()
@@ -590,6 +596,7 @@ func (m *c2Manager) handleControlAuth(st *c2ListenerState, f c2proto.Frame) {
 	m.rememberTaskTokens(taskID, token)
 	tokens := m.taskTokensForRedaction(taskID, token)
 	if _, err := m.newLiveSession(st, row, transcriptPath, tokens...); err != nil {
+		log.Printf("[c2] session %d live session create failed: %v", row.ID, err)
 		_ = m.pg.CloseC2Session(row.ID, "sandbox_lost", 0, 0)
 		m.respondC2Auth(st, req.ConnID, false, 0, 0, "session_create_failed")
 		return
