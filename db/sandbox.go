@@ -1,6 +1,8 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -60,38 +62,62 @@ func (d *DB) SandboxHostsForTask(taskID int64) ([]string, error) {
 	return out, rows.Err()
 }
 
-// SandboxHostsForConversation returns the targets a retest conversation may
-// reach: the finding's assets and its task scope.
+// SandboxHostsForConversation returns the targets a conversation may reach:
+// C2 operator/validator conversations inherit the bound task's assets/scope;
+// retest conversations keep the finding's assets and its task scope.
 func (d *DB) SandboxHostsForConversation(convID int64) ([]string, error) {
 	if d == nil || convID <= 0 {
 		return nil, nil
 	}
-	var findingID, taskID int64
-	err := d.QueryRow(`SELECT fr.finding_id, COALESCE(f.task_id,0) FROM finding_retests fr JOIN findings f ON f.id=fr.finding_id WHERE fr.conversation_id=$1`, convID).Scan(&findingID, &taskID)
-	if err != nil {
-		return nil, err
-	}
 	var out []string
-	rows, err := d.Query(`SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'') FROM assets WHERE id IN (
-		SELECT (jsonb_array_elements_text(asset_ids))::bigint FROM findings WHERE id=$1)`, findingID)
-	if err != nil {
+	// C2 watch/validation conversations can be bound to a task (with or without
+	// a session). The task hosts keep target access in scope while the agent
+	// drives the target to bootstrap a reverse shell.
+	var c2TaskID, c2SessionID int64
+	err := d.QueryRow(`SELECT COALESCE(c2_task_id,0), COALESCE(c2_session_id,0) FROM conversations WHERE id=$1`, convID).Scan(&c2TaskID, &c2SessionID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	for rows.Next() {
-		var domain, ip, rawURL string
-		if err := rows.Scan(&domain, &ip, &rawURL); err != nil {
-			rows.Close()
+	if c2TaskID <= 0 && c2SessionID > 0 {
+		if err := d.QueryRow(`SELECT task_id FROM c2_sessions WHERE id=$1`, c2SessionID).Scan(&c2TaskID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		out = appendAssetHosts(out, domain, ip, rawURL)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if c2TaskID > 0 {
+		taskHosts, err := d.SandboxHostsForTask(c2TaskID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, taskHosts...)
+	}
+
+	var findingID, taskID int64
+	err = d.QueryRow(`SELECT fr.finding_id, COALESCE(f.task_id,0) FROM finding_retests fr JOIN findings f ON f.id=fr.finding_id WHERE fr.conversation_id=$1`, convID).Scan(&findingID, &taskID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if taskID > 0 {
-		if taskHosts, err := d.SandboxHostsForTask(taskID); err == nil {
-			out = append(out, taskHosts...)
+	if err == nil {
+		rows, err := d.Query(`SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'') FROM assets WHERE id IN (
+			SELECT (jsonb_array_elements_text(asset_ids))::bigint FROM findings WHERE id=$1)`, findingID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var domain, ip, rawURL string
+			if err := rows.Scan(&domain, &ip, &rawURL); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = appendAssetHosts(out, domain, ip, rawURL)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if taskID > 0 {
+			if taskHosts, err := d.SandboxHostsForTask(taskID); err == nil {
+				out = append(out, taskHosts...)
+			}
 		}
 	}
 	return out, nil

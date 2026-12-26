@@ -9,6 +9,8 @@ func init() {
 	Register("The selected LLM configuration does not exist or has no API key", "The selected LLM configuration does not exist or has no API key")
 	Register("New conversation", "New conversation")
 	Register("c2_session_id must be positive", "c2_session_id must be positive")
+	Register("c2_task_id must be positive", "c2_task_id must be positive")
+	Register("c2_task_id does not match the session's task", "c2_task_id does not match the session's task")
 	Register("C2 session not found", "C2 session not found")
 	Register("Title must not exceed %d characters", "Title must not exceed %d characters")
 	Register("Provide at least title or pinned", "Provide at least title or pinned")

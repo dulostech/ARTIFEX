@@ -489,18 +489,27 @@ func c2ToolScope(ctx context.Context) (agentKey string, taskID, sessionID int64)
 // for an agent turn and clears a set agent-stop flag because a new agent turn
 // is starting ("until resume or a new agent turn").
 func (s *Server) c2ConversationScope(ctx context.Context, c *db.Conversation) context.Context {
-	if c == nil || c.C2SessionID == nil || *c.C2SessionID <= 0 {
+	if c == nil {
 		return ctx
 	}
-	taskID := int64(0)
-	if c.C2TaskID != nil {
+	var taskID, sessionID int64
+	if c.C2TaskID != nil && *c.C2TaskID > 0 {
 		taskID = *c.C2TaskID
 	}
-	ctx = agent.WithC2Scope(ctx, agent.C2Scope{TaskID: taskID, SessionID: *c.C2SessionID, ConversationID: c.ID})
+	if c.C2SessionID != nil && *c.C2SessionID > 0 {
+		sessionID = *c.C2SessionID
+	}
+	if taskID <= 0 && sessionID <= 0 {
+		return ctx
+	}
+	ctx = agent.WithC2Scope(ctx, agent.C2Scope{TaskID: taskID, SessionID: sessionID, ConversationID: c.ID})
+	if sessionID <= 0 {
+		return ctx
+	}
 	m := s.ensureC2()
 	if m != nil && m.pg != nil {
-		if live := m.getLiveSession(*c.C2SessionID); live != nil && live.clearAgentStopped() {
-			m.audit("system", "agent_resume", taskID, *c.C2SessionID, "ok", map[string]any{"reason": "new_agent_turn"})
+		if live := m.getLiveSession(sessionID); live != nil && live.clearAgentStopped() {
+			m.audit("system", "agent_resume", taskID, sessionID, "ok", map[string]any{"reason": "new_agent_turn"})
 		}
 	}
 	return ctx

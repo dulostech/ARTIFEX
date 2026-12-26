@@ -85,9 +85,12 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		Title        string   `json:"title"`
 		LLMProfileID *int64   `json:"llm_profile_id"`
 		Participants []string `json:"participants"`
-		// C2 watch mode: bind the thread to a C2 session. The task id is derived
-		// from the session row server-side.
+		// C2 watch/validation mode: bind the thread to a C2 session and/or task.
+		// A session binding derives c2_task_id server-side; a task-only binding
+		// (task-scoped C2 operator/validator before any session exists) requires
+		// an existing task and keeps c2_session_id nil until a session appears.
 		C2SessionID *int64 `json:"c2_session_id"`
+		C2TaskID    *int64 `json:"c2_task_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -157,6 +160,31 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		c2SessionID = &sid
 		tid := sess.TaskID
+		if req.C2TaskID != nil && *req.C2TaskID != tid {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "c2_task_id does not match the session's task"))
+			return
+		}
+		c2TaskID = &tid
+	} else if req.C2TaskID != nil {
+		tid := *req.C2TaskID
+		if tid <= 0 {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "c2_task_id must be positive"))
+			return
+		}
+		m := s.ensureC2()
+		if m.pg == nil {
+			writeErr(w, 500, locale.Text(responseLanguage(w), "database unavailable"))
+			return
+		}
+		exists, err := m.pg.C2TaskExists(tid)
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		if !exists {
+			writeErr(w, 404, locale.Text(responseLanguage(w), "task not found"))
+			return
+		}
 		c2TaskID = &tid
 	}
 	c, err := pg.CreateConversationWithC2(req.AgentKey, title, req.LLMProfileID, participants, c2SessionID, c2TaskID)

@@ -756,6 +756,48 @@ func TestC2AgentTokenToolAndConversationBinding(t *testing.T) {
 	if got.C2SessionID == nil || *got.C2SessionID != sid {
 		t.Fatalf("reloaded binding = %+v", got)
 	}
+
+	// Task-scoped binding (AI validator/operator before any session exists).
+	w = e.req("POST", "/api/conversations", fmt.Sprintf(`{"agent_key":"pentest","title":"C2 validator","c2_task_id":%d}`, task.N))
+	var tconv db.Conversation
+	e.mustJSON(w, 200, &tconv)
+	if tconv.C2TaskID == nil || *tconv.C2TaskID != task.N || tconv.C2SessionID != nil {
+		t.Fatalf("task-scoped conversation binding = %+v", tconv)
+	}
+	// Explicit matching task with a session succeeds; a mismatched task is 400.
+	w = e.req("POST", "/api/conversations", fmt.Sprintf(`{"agent_key":"pentest","title":"C2 watch","c2_session_id":%d,"c2_task_id":%d}`, sid, task.N))
+	var bothConv db.Conversation
+	e.mustJSON(w, 200, &bothConv)
+	if bothConv.C2SessionID == nil || *bothConv.C2SessionID != sid || bothConv.C2TaskID == nil || *bothConv.C2TaskID != task.N {
+		t.Fatalf("session+task conversation binding = %+v", bothConv)
+	}
+	w = e.req("POST", "/api/conversations", fmt.Sprintf(`{"agent_key":"pentest","title":"C2 mismatch","c2_session_id":%d,"c2_task_id":%d}`, sid, other.N))
+	if w.Code != 400 {
+		t.Fatalf("mismatched task status = %d body=%s", w.Code, w.Body.String())
+	}
+	// Unknown task → 404; non-positive / malformed → 400.
+	w = e.req("POST", "/api/conversations", `{"agent_key":"pentest","c2_task_id":9999999}`)
+	if w.Code != 404 {
+		t.Fatalf("unknown task status = %d body=%s", w.Code, w.Body.String())
+	}
+	w = e.req("POST", "/api/conversations", `{"agent_key":"pentest","c2_task_id":-1}`)
+	if w.Code != 400 {
+		t.Fatalf("negative task status = %d body=%s", w.Code, w.Body.String())
+	}
+	// The task-only binding survives a fresh read with no session attached.
+	gotTaskConv, err := e.m.pg.GetConversation(tconv.ID)
+	if err != nil || gotTaskConv == nil {
+		t.Fatalf("GetConversation task-only: %v", err)
+	}
+	if gotTaskConv.C2TaskID == nil || *gotTaskConv.C2TaskID != task.N || gotTaskConv.C2SessionID != nil {
+		t.Fatalf("reloaded task-only binding = %+v", gotTaskConv)
+	}
+	// The turn scope attaches a task-only C2Scope without a session.
+	scopeCtx := e.s.c2ConversationScope(t.Context(), gotTaskConv)
+	scope := agent.C2ScopeFrom(scopeCtx)
+	if scope.TaskID != task.N || scope.SessionID != 0 || scope.ConversationID != tconv.ID || !scope.Valid() {
+		t.Fatalf("task-only conversation scope = %+v", scope)
+	}
 }
 
 func TestC2ToolsToolResolveBindingVisibility(t *testing.T) {
