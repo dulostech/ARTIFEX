@@ -2055,3 +2055,10 @@ CREATE TABLE IF NOT EXISTS c2_session_findings (
     PRIMARY KEY (session_id, finding_id)
 );
 CREATE INDEX IF NOT EXISTS idx_c2_session_findings_finding ON c2_session_findings(finding_id);
+
+-- C2 operator chat / watch mode: bind an existing chat conversation to a C2
+-- task/session. ON DELETE SET NULL preserves conversation history when the
+-- session or task is removed.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS c2_session_id BIGINT REFERENCES c2_sessions(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS c2_task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_c2_session ON conversations(c2_session_id) WHERE c2_session_id IS NOT NULL;

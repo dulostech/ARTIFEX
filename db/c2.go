@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,6 +24,8 @@ const (
 )
 
 var (
+	c2TokenRedactRe = regexp.MustCompile(`c2t_[A-Za-z0-9_-]{8,}`)
+
 	ErrC2TaskNotFound    = locale.NewError("task not found")
 	ErrC2TokenRevoked    = locale.NewError("c2 task token is revoked")
 	ErrC2TokenInvalid    = locale.NewError("c2 task token is invalid")
@@ -29,6 +33,24 @@ var (
 	ErrC2TokenDecrypt    = locale.NewError("c2 task token cannot be decrypted")
 	ErrC2SessionNotFound = locale.NewError("c2 session not found")
 )
+
+// RedactC2Tokens masks every C2 task token-looking substring in s. Persisted
+// activity, transcripts, and intercept audits use it so the ephemeral task
+// token never lands in a stored artifact.
+func RedactC2Tokens(s string) string {
+	if !strings.Contains(s, c2TokenPrefix) {
+		return s
+	}
+	return c2TokenRedactRe.ReplaceAllString(s, "[REDACTED]")
+}
+
+// RedactC2TokensBytes is RedactC2Tokens over raw bytes (e.g. JSON payloads).
+func RedactC2TokensBytes(b []byte) []byte {
+	if !bytes.Contains(b, []byte(c2TokenPrefix)) {
+		return b
+	}
+	return c2TokenRedactRe.ReplaceAll(b, []byte("[REDACTED]"))
+}
 
 // C2TaskTokenStatus describes the persisted state of a task's C2 token.
 type C2TaskTokenStatus struct {

@@ -424,6 +424,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir, locale.FromContext(ctx)), def)
+	if scope := C2ScopeFrom(ctx); scope.Valid() {
+		system = append(system, c2ScopeChatBlock(scope, locale.FromContext(ctx)))
+	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    append(system, outputLanguageInstruction(locale.FromContext(ctx))),
@@ -500,6 +503,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx
 		opts.SessionID = sessionID
+		ctx = withTranscriptRedaction(ctx, c.tx, sessionID)
 	}
 	// Experimental noa compaction stores persistent archives under <workDir>/noa/<SessionID>.
 	enableNoa(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, noaWarn("chat-"+sessionID))

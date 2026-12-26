@@ -289,6 +289,7 @@ type c2LiveSession struct {
 	closeReason  string
 	scrollback   *c2Ring
 	subs         map[*c2Subscriber]struct{}
+	outNotify    chan struct{} // closed+replaced when output arrives or the session closes (c2_session_wait)
 	agentStopped bool
 	lease        string
 	bytesIn      int64
@@ -335,6 +336,7 @@ func (m *c2Manager) newLiveSession(st *c2ListenerState, row *db.C2Session, trans
 		createdAt:      row.CreatedAt,
 		scrollback:     newC2Ring(m.scrollbackCap),
 		subs:           map[*c2Subscriber]struct{}{},
+		outNotify:      make(chan struct{}),
 		lease:          row.LeaseHolder,
 		lastActive:     now,
 		transcript:     tr,
@@ -403,6 +405,7 @@ func (m *c2Manager) handleSessionOutput(sess *c2LiveSession, data []byte) {
 	sess.bytesIn += int64(len(data))
 	sess.lastActive = now
 	sess.scrollback.Write(data)
+	sess.notifyOutputLocked()
 	tr := sess.transcript
 	subs := sess.subscriberSnapshotLocked()
 	bi, bo := sess.bytesIn, sess.bytesOut
@@ -416,10 +419,93 @@ func (m *c2Manager) handleSessionOutput(sess *c2LiveSession, data []byte) {
 	m.broadcastOutputTo(subs, data)
 }
 
+// notifyOutputLocked wakes c2_session_wait waiters. Caller holds sess.mu.
+func (sess *c2LiveSession) notifyOutputLocked() {
+	if sess.outNotify != nil {
+		close(sess.outNotify)
+	}
+	sess.outNotify = make(chan struct{})
+}
+
+// c2ReadResult is one bounded scrollback slice for the agent read/wait tools.
+type c2ReadResult struct {
+	SessionID     int64
+	TaskID        int64
+	Offset        int64
+	NextOffset    int64
+	EndOffset     int64
+	RetainedStart int64
+	Truncated     bool
+	Data          []byte
+	Closed        bool
+	CloseReason   string
+	AgentStopped  bool
+	TimedOut      bool
+}
+
+// readRingLocked reads up to maxBytes from the session scrollback ring starting
+// at an absolute stream offset. offset < 0 means "start of the retained window".
+// Caller holds sess.mu. It never mutates lastActive (read/wait do not reset the
+// idle timer).
+func readRingLocked(sess *c2LiveSession, offset int64, maxBytes int) c2ReadResult {
+	res := c2ReadResult{
+		SessionID:    sess.id,
+		TaskID:       sess.taskID,
+		EndOffset:    sess.bytesIn,
+		Closed:       sess.closed,
+		CloseReason:  sess.closeReason,
+		AgentStopped: sess.agentStopped,
+	}
+	ringStart := sess.bytesIn - int64(sess.scrollback.Len())
+	if ringStart < 0 {
+		ringStart = 0
+	}
+	res.RetainedStart = ringStart
+	if offset < 0 {
+		offset = ringStart
+		// Starting at the retained window means earlier bytes were already
+		// dropped from scrollback; surface that to the agent.
+		if ringStart > 0 {
+			res.Truncated = true
+		}
+	}
+	if offset < ringStart {
+		offset = ringStart
+		res.Truncated = true
+	}
+	if offset > sess.bytesIn {
+		offset = sess.bytesIn
+	}
+	res.Offset = offset
+	if maxBytes > 0 && sess.bytesIn > offset {
+		n := int64(maxBytes)
+		if n > sess.bytesIn-offset {
+			n = sess.bytesIn - offset
+		}
+		ring := sess.scrollback.Bytes()
+		lo := offset - ringStart
+		hi := lo + n
+		if hi > int64(len(ring)) {
+			hi = int64(len(ring))
+		}
+		if lo >= 0 && hi >= lo && hi <= int64(len(ring)) {
+			res.Data = append([]byte(nil), ring[lo:hi]...)
+		}
+	}
+	res.NextOffset = res.Offset + int64(len(res.Data))
+	return res
+}
+
 // writeSessionInput forwards raw input bytes to the target through the
 // listener. Browser and agent writes may interleave by design. Agent writes
 // are broadcast as display-only terminal_input events; browser writes are not.
 func (m *c2Manager) writeSessionInput(sess *c2LiveSession, data []byte, source string) error {
+	return m.writeSessionInputAs(sess, data, source, "")
+}
+
+// writeSessionInputAs is writeSessionInput with the calling agent key carried
+// into the audit actor ("agent:<key>"). Browser callers pass an empty agentKey.
+func (m *c2Manager) writeSessionInputAs(sess *c2LiveSession, data []byte, source, agentKey string) error {
 	if sess == nil {
 		return errC2SessionClosed
 	}
@@ -463,7 +549,24 @@ func (m *c2Manager) writeSessionInput(sess *c2LiveSession, data []byte, source s
 		return err
 	}
 	_ = m.pg.FlushC2SessionActivity(sess.id, bi, bo, now)
+	// Last-writer advisory hint: agent writes mark the lease as agent. It never
+	// blocks browser/concurrent writers. Only applied after the bytes actually
+	// reached the listener, and the transition is logged as lease_change.
 	if source == "agent" {
+		sess.mu.Lock()
+		leaseChanged := sess.lease != "agent"
+		if leaseChanged {
+			sess.lease = "agent"
+		}
+		sess.mu.Unlock()
+		if leaseChanged {
+			if m.pg != nil {
+				_ = m.pg.SetC2SessionLease(sess.id, "agent")
+			}
+			m.agentAudit(agentKey, "lease_change", sess.taskID, sess.id, "ok", map[string]any{
+				"lease_holder": "agent", "advisory": true, "tool": "c2_session_write",
+			})
+		}
 		// Chunk display events so each JSON WebSocket frame stays under the
 		// fixed 64 KiB terminal frame limit even for a maximum-size write.
 		for off := 0; off < len(data); off += c2WSOutputChunk {
@@ -480,7 +583,7 @@ func (m *c2Manager) writeSessionInput(sess *c2LiveSession, data []byte, source s
 			})
 			m.broadcastTo(subs, ev)
 		}
-		m.audit("agent", "agent_write", sess.taskID, sess.id, "ok", map[string]any{"bytes": len(data)})
+		m.agentAudit(agentKey, "agent_write", sess.taskID, sess.id, "ok", map[string]any{"bytes": len(data)})
 	}
 	return nil
 }
@@ -501,6 +604,7 @@ func (m *c2Manager) closeLiveSession(sess *c2LiveSession, reason string, notifyL
 	}
 	sess.closed = true
 	sess.closeReason = reason
+	sess.notifyOutputLocked()
 	subs := sess.subscriberSnapshotLocked()
 	sess.subs = map[*c2Subscriber]struct{}{}
 	tr := sess.transcript
@@ -641,6 +745,16 @@ func (sess *c2LiveSession) agentStopFlag() bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	return sess.agentStopped
+}
+
+// clearAgentStopped clears the per-session agent stop flag and reports whether
+// it was set, so a new agent turn can log the resume only on an actual change.
+func (sess *c2LiveSession) clearAgentStopped() bool {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	was := sess.agentStopped
+	sess.agentStopped = false
+	return was
 }
 
 // sessionDTO renders session metadata with derived UI states (unlinked_asset,

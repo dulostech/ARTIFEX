@@ -210,3 +210,35 @@ func TestFHEdgeAPIACKWipeFailsClosed(t *testing.T) {
 		t.Errorf("DEF candidate: ACK wiped but effective is still true: %v", out)
 	}
 }
+
+// A detached (task_id NULL/0) foothold is accepted by C2 validation as a
+// wildcard task scope, so the linkage pool must be able to request it.
+func TestFHAPIFootholdsIncludeDetached(t *testing.T) {
+	e := newFHSettingsEdge(t)
+	taskID, id := e.fixture("detached-include")
+	t.Cleanup(func() { _, _ = e.m.pg.Exec(`DELETE FROM footholds WHERE id=$1`, id) })
+	if _, err := e.m.pg.Exec(`UPDATE footholds SET task_id=NULL WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	code, plain := e.do("GET", fmt.Sprintf("/api/footholds?task_id=%d", taskID), nil)
+	if code != http.StatusOK {
+		t.Fatalf("plain list: %d %v", code, plain)
+	}
+	if plain["count"] != nil && plain["count"].(float64) != 0 {
+		t.Fatalf("detached foothold unexpectedly present without include_detached: %v", plain)
+	}
+	code, withDetached := e.do("GET", fmt.Sprintf("/api/footholds?task_id=%d&include_detached=1", taskID), nil)
+	if code != http.StatusOK {
+		t.Fatalf("detached list: %d %v", code, withDetached)
+	}
+	rows, _ := withDetached["footholds"].([]any)
+	found := false
+	for _, row := range rows {
+		if m, ok := row.(map[string]any); ok && int64(m["id"].(float64)) == id {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("detached foothold %d missing from include_detached list: %v", id, withDetached)
+	}
+}

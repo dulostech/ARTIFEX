@@ -1184,12 +1184,19 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, participants?: string[]) =>
+  createConversation: (
+    agent_key: string,
+    title = "",
+    llm_profile_id?: number | null,
+    participants?: string[],
+    c2_session_id?: number | null,
+  ) =>
     post<Conversation>("/conversations", {
       agent_key,
       title,
       llm_profile_id: llm_profile_id ?? null,
       participants: participants?.length ? participants : undefined,
+      c2_session_id: c2_session_id ?? undefined,
     }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
@@ -1571,6 +1578,49 @@ export const api = {
     stopAgent: (id: number) => post<C2AgentStopResponse>(`/c2/sessions/${id}/agent/stop`),
     resumeAgent: (id: number) => post<C2AgentStopResponse>(`/c2/sessions/${id}/agent/resume`),
     closeSession: (id: number) => post<C2SessionDTO>(`/c2/sessions/${id}/close`),
+    // Session linkage/triage APIs. Validation is server-side; the UI mirrors
+    // the origin rules and surfaces field-level errors.
+    setOrigin: (id: number, origin: "rce" | "foothold" | "manual") =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/origin`, { origin }),
+    setAsset: (id: number, assetId: number | null) =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/asset`, { asset_id: assetId }),
+    setFoothold: (id: number, footholdId: number | null) =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/foothold`, { foothold_id: footholdId }),
+    setFindings: (id: number, attach: number[], detach: number[] = []) =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/findings`, { attach, detach }),
+    createFinding: (
+      id: number,
+      input: { name: string; vulnclass: string; severity: string; summary: string; evidence: string },
+    ) =>
+      post<{ session_id: number; finding_id: number; status: string; linked: boolean }>(
+        `/c2/sessions/${id}/create-finding`,
+        input,
+      ),
+    setHints: (id: number, peer_hostname_hint: string) =>
+      post<C2SessionDTO>(`/c2/sessions/${id}/hints`, { peer_hostname_hint }),
+  },
+  // Foothold registry options for the C2 linkage/triage asset inference UI.
+  footholds: (
+    taskId?: number,
+    opts: { includeClosed?: boolean; includeDetached?: boolean; limit?: number; offset?: number } = {},
+  ) => {
+    const p = new URLSearchParams();
+    if (taskId) p.set("task_id", String(taskId));
+    if (opts.includeClosed) p.set("include_closed", "1");
+    if (opts.includeDetached) p.set("include_detached", "1");
+    if (opts.limit) p.set("limit", String(opts.limit));
+    if (opts.offset) p.set("offset", String(opts.offset));
+    const query = p.toString();
+    return get<{
+      footholds: {
+        id: number;
+        task_id: number;
+        asset_id?: number | null;
+        label: string;
+        ip?: string;
+        status?: string;
+      }[];
+    }>(`/footholds${query ? `?${query}` : ""}`).then((r) => r.footholds ?? []);
   },
 
 };

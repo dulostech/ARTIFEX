@@ -188,18 +188,19 @@ type FootholdPurge struct {
 
 // FootholdFilter narrows a registry listing. Zero values mean "no filter".
 type FootholdFilter struct {
-	TaskID        int64
-	CompanyID     int64
-	Status        string
-	Statuses      []string
-	Company       string // case-insensitive substring
-	Query         string // label/host/ip/hostname substring
-	Tier          string // effective tier (override wins)
-	TTP           string // exact ATT&CK technique id
-	Tactic        string // ATT&CK tactic slug
-	IncludeClosed bool   // include revoked/purged rows
-	Limit         int
-	Offset        int
+	TaskID          int64
+	CompanyID       int64
+	Status          string
+	Statuses        []string
+	Company         string // case-insensitive substring
+	Query           string // label/host/ip/hostname substring
+	Tier            string // effective tier (override wins)
+	TTP             string // exact ATT&CK technique id
+	Tactic          string // ATT&CK tactic slug
+	IncludeClosed   bool   // include revoked/purged rows
+	IncludeDetached bool   // with TaskID>0: also include task_id NULL/0 (detached wildcard)
+	Limit           int
+	Offset          int
 }
 
 const footholdCols = `id, COALESCE(task_id,0), exploration_id, COALESCE(company_id,0), company_name,
@@ -558,7 +559,11 @@ func footholdFilterSQL(f FootholdFilter) (string, []any) {
 		return fmt.Sprintf("$%d", len(args))
 	}
 	if f.TaskID > 0 {
-		where = append(where, "task_id = "+arg(f.TaskID))
+		if f.IncludeDetached {
+			where = append(where, "(task_id = "+arg(f.TaskID)+" OR task_id IS NULL OR task_id = 0)")
+		} else {
+			where = append(where, "task_id = "+arg(f.TaskID))
+		}
 	}
 	if f.CompanyID > 0 {
 		where = append(where, "company_id = "+arg(f.CompanyID))

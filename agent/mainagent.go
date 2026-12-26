@@ -173,6 +173,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		if mainSeg > 0 {
 			opts.SessionID = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
 		}
+		ctx = withTranscriptRedaction(ctx, m.tx, opts.SessionID)
 	}
 	// Experimental noa compaction stores persistent archives under <workDir>/noa/<SessionID>.
 	// Segment-aware session IDs match transcripts so archives and restoration align.

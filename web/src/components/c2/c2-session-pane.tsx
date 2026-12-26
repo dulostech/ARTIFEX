@@ -27,6 +27,8 @@ import {
 import { formatBytes, formatC2Time, guardStorageGet } from "@/lib/c2-tabs";
 import type { C2SessionDTO, C2SessionSlot } from "@/lib/c2-types";
 
+import { C2LinkagePanel } from "./c2-linkage-panel";
+
 const TERMINAL_ERROR_KEYS: Record<C2TerminalErrorCode, MessageKey> = {
   websocket_unavailable: "c2.terminalErrWebsocketUnavailable",
   connection_closed: "c2.terminalErrConnectionClosed",
@@ -48,6 +50,8 @@ interface C2SessionPaneProps {
   onDetach: (id: number) => void;
   onClosedLocally: (id: number, reason: string) => void;
   onAgentInput: (sessionId: number, evt: { preview: string; bytes: number }) => void;
+  onSessionUpdate: (dto: C2SessionDTO) => void;
+  onLog?: (action: string, meta?: Record<string, unknown>) => void;
 }
 
 // terminalSocket adapts a browser WebSocket to the controller's socket
@@ -127,6 +131,8 @@ export function C2SessionPane({
   onDetach,
   onClosedLocally,
   onAgentInput,
+  onSessionUpdate,
+  onLog,
 }: C2SessionPaneProps) {
   "use no memo";
   const { t: swt } = useI18n();
@@ -137,6 +143,7 @@ export function C2SessionPane({
   const [status, setStatus] = React.useState<C2TerminalStatus | "idle">("idle");
   const [termError, setTermError] = React.useState<C2TerminalError | null>(null);
   const [overlay, setOverlay] = React.useState<{ preview: string; at: number } | null>(null);
+  const [linkageOpen, setLinkageOpen] = React.useState(false);
   const reconnectAttempt = React.useRef(0);
   const reconnectTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedNotified = React.useRef(false);
@@ -397,6 +404,16 @@ export function C2SessionPane({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={linkageOpen}
+                aria-controls={`c2-linkage-${sessionId}`}
+                data-testid="c2-linkage-toggle"
+                onClick={() => setLinkageOpen((v) => !v)}
+              >
+                {swt("c2.linkage")}
+              </Button>
+              <Button
                 variant="ghost"
                 size="icon"
                 className="size-8"
@@ -419,6 +436,17 @@ export function C2SessionPane({
               ) : null}
             </div>
           </div>
+
+          {linkageOpen ? (
+            <div id={`c2-linkage-${sessionId}`} className="max-h-72 shrink-0 overflow-y-auto border-b p-2">
+              <C2LinkagePanel
+                session={session}
+                c2Enabled={c2Enabled}
+                onSessionUpdate={onSessionUpdate}
+                onLog={onLog}
+              />
+            </div>
+          ) : null}
 
           {!session.live || session.status !== "active" ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="c2-session-closed">

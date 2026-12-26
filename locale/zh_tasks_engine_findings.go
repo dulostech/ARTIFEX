@@ -286,6 +286,8 @@ func init() {
 	RegisterZH("Agent does not exist", "Agent 不存在")
 	RegisterZH("The selected LLM configuration does not exist or has no API key", "所選 LLM 設定不存在或沒有 API 金鑰")
 	RegisterZH("New conversation", "新對話")
+	RegisterZH("c2_session_id must be positive", "c2_session_id 必須為正整數")
+	RegisterZH("C2 session not found", "找不到 C2 工作階段")
 	RegisterZH("Title must not exceed %d characters", "標題不得超過 %d 個字元")
 	RegisterZH("Provide at least title or pinned", "至少須提供 title 或 pinned")
 	RegisterZH("Title is required", "必須提供標題")

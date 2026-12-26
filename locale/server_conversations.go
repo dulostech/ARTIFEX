@@ -8,6 +8,8 @@ func init() {
 	Register("Agent does not exist", "Agent does not exist")
 	Register("The selected LLM configuration does not exist or has no API key", "The selected LLM configuration does not exist or has no API key")
 	Register("New conversation", "New conversation")
+	Register("c2_session_id must be positive", "c2_session_id must be positive")
+	Register("C2 session not found", "C2 session not found")
 	Register("Title must not exceed %d characters", "Title must not exceed %d characters")
 	Register("Provide at least title or pinned", "Provide at least title or pinned")
 	Register("Title is required", "Title is required")

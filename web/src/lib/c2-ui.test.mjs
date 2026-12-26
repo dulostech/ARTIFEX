@@ -423,7 +423,57 @@ function createEnv(opts = {}) {
       closeSession: apiMethod("closeSession", async (id) =>
         makeSession({ id, live: false, status: "closed", close_reason: "operator_closed" }),
       ),
+      setOrigin: apiMethod("setOrigin", async (id, origin) => ({ ...(opts.sessionMap?.[id] ?? makeSession({ id })), origin })),
+      setAsset: apiMethod("setAsset", async (id, assetId) => ({
+        ...(opts.sessionMap?.[id] ?? makeSession({ id })),
+        asset_id: assetId,
+        unlinked_asset: assetId === null,
+      })),
+      setFoothold: apiMethod("setFoothold", async (id, footholdId) => ({
+        ...(opts.sessionMap?.[id] ?? makeSession({ id })),
+        foothold_id: footholdId,
+      })),
+      setFindings: apiMethod("setFindings", async (id, attach, detach = []) => {
+        const base = opts.sessionMap?.[id] ?? makeSession({ id });
+        const next = base.finding_ids.filter((fid) => !detach.includes(fid));
+        for (const fid of attach) if (!next.includes(fid)) next.push(fid);
+        return { ...base, finding_ids: next };
+      }),
+      createFinding: apiMethod("createFinding", async (id, input) => ({
+        session_id: id,
+        finding_id: 501,
+        status: "pending",
+        linked: true,
+      })),
+      setHints: apiMethod("setHints", async (id, hint) => ({
+        ...(opts.sessionMap?.[id] ?? makeSession({ id })),
+        peer_hostname_hint: hint,
+      })),
     },
+    taskAssets: apiMethod("taskAssets", async (taskId) => {
+      const assets = opts.assets ?? [];
+      return { assets, total: assets.length, count: assets.length };
+    }),
+    footholds: apiMethod("footholds", async (taskId, opts2) => opts.footholds ?? []),
+    findings: apiMethod("findings", async (taskId) => opts.findings ?? []),
+    findingsPage: apiMethod("findingsPage", async (q) => {
+      const items = opts.findings ?? [];
+      return { items, total: items.length, page: q.page, page_size: q.pageSize };
+    }),
+    conversations: apiMethod("conversations", async () => opts.conversations ?? []),
+    createConversation: apiMethod("createConversation", async (agent_key, title, _llm, _participants, c2_session_id) => ({
+      id: 88,
+      agent_key,
+      title,
+      c2_session_id: c2_session_id ?? null,
+      c2_task_id: 5,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    })),
+    conversationMessages: apiMethod("conversationMessages", async () => opts.conversationMessages ?? { items: [], cursor: 0, running: false }),
+    sendConversationMessage: apiMethod("sendConversationMessage", async () => ({ status: "queued" })),
+    stopConversation: apiMethod("stopConversation", async () => ({ status: "stopped" })),
+    conversationMsgDetail: apiMethod("conversationMsgDetail", async () => ""),
   };
 
   // ---- module loader --------------------------------------------------------
@@ -433,6 +483,8 @@ function createEnv(opts = {}) {
     "./c2-session-pane": "src/components/c2/c2-session-pane.tsx",
     "./c2-sessions-view": "src/components/c2/c2-sessions-view.tsx",
     "./c2-settings-view": "src/components/c2/c2-settings-view.tsx",
+    "./c2-linkage-panel": "src/components/c2/c2-linkage-panel.tsx",
+    "./c2-chat-pane": "src/components/c2/c2-chat-pane.tsx",
   };
 
   let context = null;
@@ -451,6 +503,34 @@ function createEnv(opts = {}) {
     if (spec === "@/lib/c2-tabs") return loadModule("src/lib/c2-tabs.ts");
     if (spec === "@/lib/c2-settings") return loadModule("src/lib/c2-settings.ts");
     if (spec === "@/lib/c2-terminal") return loadModule("src/lib/c2-terminal.ts");
+    if (spec === "@/lib/c2-linkage") return loadModule("src/lib/c2-linkage.ts");
+    if (spec === "@/lib/c2-chat") return loadModule("src/lib/c2-chat.ts");
+    if (spec === "@/lib/chat-send-mode") {
+      return {
+        useChatSendMode: () => "enter",
+        shouldSubmitOnKey: (e, mode) => {
+          if (e.key !== "Enter") return false;
+          const ne = e.nativeEvent ?? {};
+          if (ne.isComposing || ne.keyCode === 229) return false;
+          if (mode === "ctrl-enter") return !!(e.ctrlKey || e.metaKey);
+          return !e.shiftKey;
+        },
+      };
+    }
+    if (spec === "@/components/transcript") {
+      return {
+        Transcript: (props) => ({
+          type: "div",
+          props: {
+            "data-testid": "c2-chat-transcript-stub",
+            "data-count": String((props.activity ?? []).length),
+            "data-conversation": String(props.conversationId ?? ""),
+            "data-live": props.live ? "true" : "false",
+            children: `messages=${(props.activity ?? []).length}`,
+          },
+        }),
+      };
+    }
     if (spec === "@/lib/types" || spec === "@/lib/c2-types") return {};
     if (spec === "sonner") return { toast: toastsApi };
     if (spec === "lucide-react") return new Proxy({}, { get: (_, key) => String(key) });
@@ -753,6 +833,8 @@ function mountRail(props = {}, options = {}) {
     onOpenSessions() {},
     onToggleCollapse() {},
     onSnapChange() {},
+    chatOpen: false,
+    onToggleChat() {},
     ...props,
   });
   return env;
@@ -789,9 +871,44 @@ function mountSessionPane(props = {}, options = {}) {
     onDetach() {},
     onClosedLocally() {},
     onAgentInput() {},
+    onSessionUpdate() {},
     ...props,
   });
   return env;
+}
+
+function mountLinkagePanel(props = {}, options = {}) {
+  const env = createEnv(options);
+  const mod = env.loadModule("src/components/c2/c2-linkage-panel.tsx");
+  const updates = [];
+  const logs = [];
+  env.mount(mod.C2LinkagePanel, {
+    session: options.session ?? makeSession(),
+    c2Enabled: true,
+    onSessionUpdate: (dto) => updates.push(dto),
+    onLog: (action, meta) => logs.push({ action, meta }),
+    ...props,
+  });
+  return { ...env, updates, logs };
+}
+
+function mountChatPane(props = {}, options = {}) {
+  const env = createEnv(options);
+  const mod = env.loadModule("src/components/c2/c2-chat-pane.tsx");
+  const stoppedCalls = [];
+  const logs = [];
+  env.mount(mod.C2ChatPane, {
+    session: options.session ?? makeSession(),
+    c2Enabled: true,
+    pausedHint: false,
+    onTogglePause() {},
+    onTakeOver() {},
+    onAgentStopped: (id, stopped) => stoppedCalls.push([id, stopped]),
+    onKillRequest() {},
+    onLog: (action, meta) => logs.push({ action, meta }),
+    ...props,
+  });
+  return { ...env, stoppedCalls, logs };
 }
 
 function callsOf(env, method) {
@@ -1463,6 +1580,7 @@ test("C2 API helpers target the documented endpoints and token GET stays no-stor
       exports: module.exports,
       window: {},
       localStorage: { getItem: () => "fixture-jwt" },
+      URLSearchParams,
       require(name) {
         if (name === "@/i18n/request") {
           return {
@@ -1507,6 +1625,23 @@ test("C2 API helpers target the documented endpoints and token GET stays no-stor
   await api.c2.startListener();
   await api.c2.stopListener();
   await api.c2.session(5);
+  // Phase 2 helpers
+  await api.c2.setOrigin(5, "manual");
+  await api.c2.setAsset(5, 11);
+  await api.c2.setFoothold(5, 21);
+  await api.c2.setFindings(5, [77], [88]);
+  await api.c2.createFinding(5, {
+    name: "C2 RCE",
+    vulnclass: "rce",
+    severity: "medium",
+    summary: "reverse shell",
+    evidence: "id output",
+  });
+  await api.c2.setHints(5, "host-1");
+  await api.footholds(5, { includeClosed: true, includeDetached: true, limit: 500 });
+  await api.findingsPage({ page: 1, pageSize: 200, task: "5" });
+  await api.taskAssets("5", "", 200, 0);
+  await api.createConversation("pentest", "C2 session #7 · task #5", null, undefined, 7);
 
   const seen = requests.map((request) => ({
     url: request.url,
@@ -1529,10 +1664,515 @@ test("C2 API helpers target the documented endpoints and token GET stays no-stor
       "POST /api/c2/listeners/start",
       "POST /api/c2/listeners/stop",
       "GET /api/c2/sessions/5",
+      "POST /api/c2/sessions/5/origin",
+      "POST /api/c2/sessions/5/asset",
+      "POST /api/c2/sessions/5/foothold",
+      "POST /api/c2/sessions/5/findings",
+      "POST /api/c2/sessions/5/create-finding",
+      "POST /api/c2/sessions/5/hints",
+      "GET /api/footholds?task_id=5&include_closed=1&include_detached=1&limit=500",
+      "GET /api/exploration/findings?task_id=5&page=1&limit=200",
+      "GET /api/assets?task_id=5&type=&limit=200&offset=0",
+      "POST /api/conversations",
     ],
   );
   assert.equal(seen[0].cache, "no-store");
   assert.deepEqual(seen[5].body, { lease_holder: "browser" });
   assert.deepEqual(seen[7].body, { max_sessions: 4 });
   assert.equal(seen[8].body.enabled, true);
+  assert.deepEqual(seen[12].body, { origin: "manual" });
+  assert.deepEqual(seen[13].body, { asset_id: 11 });
+  assert.deepEqual(seen[14].body, { foothold_id: 21 });
+  assert.deepEqual(seen[15].body, { attach: [77], detach: [88] });
+  assert.deepEqual(seen[16].body, {
+    name: "C2 RCE",
+    vulnclass: "rce",
+    severity: "medium",
+    summary: "reverse shell",
+    evidence: "id output",
+  });
+  assert.deepEqual(seen[17].body, { peer_hostname_hint: "host-1" });
+  assert.deepEqual(seen[21].body, {
+    agent_key: "pentest",
+    title: "C2 session #7 · task #5",
+    llm_profile_id: null,
+    c2_session_id: 7,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: linkage/triage panel + operator chat watch mode
+// ---------------------------------------------------------------------------
+
+const LINKAGE_ASSETS = [
+  { id: 11, type: "ip", ip: "10.0.0.9", task_ids: [5] },
+  { id: 12, type: "ip", ip: "10.0.0.8", task_ids: [6] },
+];
+const LINKAGE_FOOTHOLDS = [
+  { id: 21, task_id: 5, asset_id: 11, label: "fh-a", ip: "10.0.0.9", status: "active" },
+  { id: 22, task_id: 6, asset_id: null, label: "fh-b", ip: "10.0.0.10", status: "active" },
+];
+const LINKAGE_FINDINGS = [
+  { id: "77", finding_id: "77", vulnclass: "rce", name: "Web RCE", severity: "high", status: "pending", assets: [] },
+];
+
+test("linkage panel loads task-scoped pools and shows pending/unlinked warnings", async () => {
+  const envRec = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, origin: "unknown", asset_id: null, finding_ids: [] }),
+      assets: LINKAGE_ASSETS,
+      footholds: LINKAGE_FOOTHOLDS,
+      findings: LINKAGE_FINDINGS,
+    },
+  );
+  const env = envRec;
+  await env.flush();
+  assert.equal(callsOf(env, "taskAssets")[0].args[0], "5");
+  assert.equal(callsOf(env, "footholds")[0].args[0], 5);
+  assert.deepEqual(
+    {
+      includeClosed: callsOf(env, "footholds")[0].args[1].includeClosed,
+      includeDetached: callsOf(env, "footholds")[0].args[1].includeDetached,
+      limit: callsOf(env, "footholds")[0].args[1].limit,
+    },
+    { includeClosed: true, includeDetached: true, limit: 500 },
+  );
+  const findingsCall = callsOf(env, "findingsPage")[0];
+  assert.equal(findingsCall.args[0].task, "5");
+  assert.equal(findingsCall.args[0].page, 1);
+  assert.equal(findingsCall.args[0].pageSize, 200);
+  const warnings = env.byTestId("c2-linkage-warnings");
+  assert.ok(warnings, "warnings block renders");
+  const text = env.text();
+  assert.match(text, /Pending triage/);
+  assert.match(text, /unlinked_asset/);
+  assert.match(text, /10\.0\.0\.9/);
+  assert.doesNotMatch(text, /10\.0\.0\.8/); // asset 12 belongs to task 6
+  assert.match(text, /fh-a/);
+  assert.doesNotMatch(text, /fh-b/); // foothold 22 belongs to task 6
+  assert.match(text, /Web RCE/);
+});
+
+test("linkage origin validates rce finding requirement, attach enables rce and logs origin_change", async () => {
+  const envRec = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, origin: "unknown", asset_id: null, finding_ids: [] }),
+      assets: LINKAGE_ASSETS,
+      footholds: LINKAGE_FOOTHOLDS,
+      findings: LINKAGE_FINDINGS,
+    },
+  );
+  const env = envRec;
+  await env.flush();
+
+  env.byTestId("c2-linkage-origin-select").props.onChange({ target: { value: "rce" } });
+  env.render();
+  env.byTestId("c2-linkage-origin-save").props.onClick();
+  await env.flush();
+  assert.match(env.text(), /origin=rce requires at least one linked same-task finding/);
+  assert.equal(callsOf(env, "setOrigin").length, 0);
+
+  env.byTestId("c2-linkage-finding-select").props.onChange({ target: { value: "77" } });
+  env.render();
+  env.byTestId("c2-linkage-finding-attach").props.onClick();
+  await env.flush();
+  const attach = callsOf(env, "setFindings");
+  assert.equal(attach.length, 1);
+  assert.equal(JSON.stringify(attach[0].args), JSON.stringify([7, [77], []]));
+  assert.equal(
+    JSON.stringify(envRec.logs[0]),
+    JSON.stringify({ action: "findings_change", meta: { session_id: 7, attach: [77], detach: [] } }),
+  );
+  assert.equal(envRec.updates.at(-1).finding_ids[0], 77);
+
+  // Parent re-renders with the updated session DTO; rce now validates.
+  env.setProps({ session: envRec.updates.at(-1) });
+  env.byTestId("c2-linkage-origin-select").props.onChange({ target: { value: "rce" } });
+  env.render();
+  env.byTestId("c2-linkage-origin-save").props.onClick();
+  await env.flush();
+  const originCalls = callsOf(env, "setOrigin");
+  assert.equal(originCalls.length, 1);
+  assert.deepEqual(originCalls[0].args, [7, "rce"]);
+  assert.equal(envRec.logs.at(-1).action, "origin_change");
+});
+
+test("linkage foothold mismatch warning, hint validation, and create-finding flow", async () => {
+  const envRec = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, asset_id: 99, foothold_id: 21, origin: "foothold", finding_ids: [] }),
+      assets: LINKAGE_ASSETS,
+      footholds: LINKAGE_FOOTHOLDS,
+      findings: LINKAGE_FINDINGS,
+    },
+  );
+  const env = envRec;
+  await env.flush();
+  assert.match(env.text(), /Linked foothold points at a different asset/);
+
+  env.byTestId("c2-linkage-hint-input").props.onChange({ target: { value: "x".repeat(256) } });
+  env.render();
+  env.byTestId("c2-linkage-hint-save").props.onClick();
+  await env.flush();
+  assert.match(env.text(), /peer_hostname_hint exceeds 255 characters/);
+  assert.equal(callsOf(env, "setHints").length, 0);
+
+  env.byTestId("c2-linkage-hint-input").props.onChange({ target: { value: "bad\tname" } });
+  env.render();
+  env.byTestId("c2-linkage-hint-save").props.onClick();
+  await env.flush();
+  assert.match(env.text(), /peer_hostname_hint contains control characters/);
+  assert.equal(callsOf(env, "setHints").length, 0);
+
+  env.byTestId("c2-linkage-hint-input").props.onChange({ target: { value: "  host-1  " } });
+  env.render();
+  env.byTestId("c2-linkage-hint-save").props.onClick();
+  await env.flush();
+  assert.deepEqual(callsOf(env, "setHints")[0].args, [7, "host-1"]);
+
+  env.byTestId("c2-linkage-create-name").props.onChange({ target: { value: "C2 RCE" } });
+  env.byTestId("c2-linkage-create-class").props.onChange({ target: { value: "rce" } });
+  env.byTestId("c2-linkage-create-summary").props.onChange({ target: { value: "reverse shell" } });
+  env.byTestId("c2-linkage-create-evidence").props.onChange({ target: { value: "id output" } });
+  env.render();
+  env.byTestId("c2-linkage-create-submit").props.onClick();
+  await env.flush();
+  const created = callsOf(env, "createFinding");
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].args[0], 7);
+  assert.equal(
+    JSON.stringify(created[0].args[1]),
+    JSON.stringify({
+      name: "C2 RCE",
+      vulnclass: "rce",
+      severity: "medium",
+      summary: "reverse shell",
+      evidence: "id output",
+    }),
+  );
+  assert.ok(callsOf(env, "session").length >= 1, "reloads session after create-finding");
+  assert.match(env.text(), /Finding #501 created and linked/);
+  // The new finding is appended to the attach pool instead of forcing a full refetch.
+  assert.match(env.text(), /C2 RCE/);
+  const createLog = envRec.logs.find((l) => l.action === "finding_create");
+  assert.ok(createLog, "finding_create activity logged");
+  assert.equal(createLog.meta.session_id, 7);
+  assert.equal(createLog.meta.finding_id, 501);
+  assert.equal(createLog.meta.status, "pending");
+});
+
+test("linkage panel treats a wire foothold asset_id of 0 as no linked asset", async () => {
+  const env = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, asset_id: 99, foothold_id: 23, origin: "foothold", finding_ids: [] }),
+      assets: LINKAGE_ASSETS,
+      footholds: [{ id: 23, task_id: 5, asset_id: 0, label: "fh-noasset", ip: "10.0.0.10", status: "active" }],
+      findings: [],
+    },
+  );
+  await env.flush();
+  assert.doesNotMatch(env.text(), /Linked foothold points at a different asset/);
+  assert.match(env.text(), /fh-noasset/);
+});
+
+test("chat pane starts a session-bound conversation with the pentest agent", async () => {
+  const env = mountChatPane({}, { session: makeSession({ id: 7, task_id: 5 }), conversations: [] });
+  await env.flush();
+  const start = env.byTestId("c2-chat-start");
+  assert.ok(start, "Start chat shown when no bound conversation exists");
+  start.props.onClick();
+  await env.flush();
+  const created = callsOf(env, "createConversation");
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].args, ["pentest", "C2 session #7 · task #5", null, undefined, 7]);
+  assert.ok(env.byTestId("c2-chat-input"), "composer renders after conversation creation");
+  assert.match(env.text(), /Bound to session #7 · task #5/);
+});
+
+test("chat pane reuses a bound conversation, polls messages, and resumes a stopped agent before sending", async () => {
+  const order = [];
+  const env = mountChatPane(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, agent_stopped: true }),
+      conversations: [
+        { id: 3, title: "unrelated", c2_session_id: null },
+        { id: 88, title: "C2 session #7 · task #5", c2_session_id: 7, c2_task_id: 5 },
+      ],
+      conversationMessages: {
+        items: [{ seq: 1, worker: "mainagent", ts: "2026-01-01T00:00:00Z", kind: "assistant", summary: "watching" }],
+        cursor: 1,
+        running: false,
+      },
+      api: {
+        resumeAgent: async (id) => {
+          order.push(["resume", id]);
+          return { session_id: id, agent_stopped: false };
+        },
+        sendConversationMessage: async (id, message) => {
+          order.push(["send", id, message]);
+          return { status: "queued" };
+        },
+        stopAgent: async (id) => {
+          order.push(["stop", id]);
+          return { session_id: id, agent_stopped: true };
+        },
+      },
+    },
+  );
+  await env.flush();
+  assert.equal(callsOf(env, "createConversation").length, 0);
+  const stub = env.byTestId("c2-chat-transcript-stub");
+  assert.ok(stub, "Transcript component is reused for conversation rendering");
+  assert.equal(stub.props["data-count"], "1");
+  assert.equal(stub.props["data-conversation"], "88");
+  assert.match(env.text(), /Agent is stopped for this session/);
+
+  env.byTestId("c2-chat-input").props.onChange({ target: { value: "  run id  " } });
+  env.render();
+  env.byTestId("c2-chat-send").props.onClick();
+  await env.flush();
+  assert.deepEqual(order[0], ["resume", 7]);
+  assert.deepEqual(order[1], ["send", 88, "run id"]);
+  assert.deepEqual(env.stoppedCalls.at(-1), [7, false]);
+
+  // Parent re-renders with the resumed DTO; stop-agent is available again.
+  env.setProps({ session: makeSession({ id: 7, task_id: 5, agent_stopped: false }) });
+  const stopBtn = env.byTestId("c2-chat-stop-agent");
+  stopBtn.props.onClick();
+  await env.flush();
+  assert.deepEqual(order[2], ["stop", 7]);
+  assert.deepEqual(env.stoppedCalls.at(-1), [7, true]);
+  env.setProps({ session: makeSession({ id: 7, task_id: 5, agent_stopped: true }) });
+  assert.ok(env.byTestId("c2-chat-resume-agent"), "button switches to Resume agent after stop");
+});
+
+test("chat pane exposes session controls while open and avoids double-submit from IME/Shift+Enter", async () => {
+  const actions = [];
+  let sends = 0;
+  const env = mountChatPane(
+    {
+      onTogglePause: () => actions.push("pause"),
+      onTakeOver: () => actions.push("takeover"),
+      onKillRequest: () => actions.push("kill"),
+    },
+    {
+      session: makeSession({ id: 7, task_id: 5 }),
+      conversations: [{ id: 88, title: "C2 session #7 · task #5", c2_session_id: 7, c2_task_id: 5 }],
+      api: {
+        sendConversationMessage: async () => {
+          sends += 1;
+          return { status: "queued" };
+        },
+      },
+    },
+  );
+  await env.flush();
+  // Controls are available in the chat pane before any message is sent.
+  assert.ok(env.byTestId("c2-chat-stop-agent"));
+  env.byTestId("c2-pause-hint").props.onClick();
+  env.byTestId("c2-takeover").props.onClick();
+  env.byTestId("c2-rail-kill").props.onClick();
+  assert.deepEqual(actions, ["pause", "takeover", "kill"]);
+
+  const input = env.byTestId("c2-chat-input");
+  input.props.onChange({ target: { value: "hello" } });
+  env.render();
+  let prevented = 0;
+  const key = (extra) => ({
+    key: "Enter",
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    nativeEvent: {},
+    preventDefault: () => {
+      prevented += 1;
+    },
+    ...extra,
+  });
+  // IME composition and Shift+Enter must not submit.
+  env.byTestId("c2-chat-input").props.onKeyDown(key({ nativeEvent: { isComposing: true } }));
+  env.byTestId("c2-chat-input").props.onKeyDown(key({ nativeEvent: { keyCode: 229 } }));
+  env.byTestId("c2-chat-input").props.onKeyDown(key({ shiftKey: true }));
+  await env.flush();
+  assert.equal(sends, 0);
+  env.byTestId("c2-chat-input").props.onKeyDown(key({}));
+  await env.flush();
+  assert.equal(sends, 1);
+  assert.ok(prevented >= 1);
+});
+
+test("chat pane shows load error with retry and no empty start card", async () => {
+  let fail = true;
+  const env = mountChatPane(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5 }),
+      api: {
+        conversations: async () => {
+          if (fail) throw new Error("");
+          return [{ id: 88, title: "C2 session #7 · task #5", c2_session_id: 7, c2_task_id: 5 }];
+        },
+      },
+    },
+  );
+  await env.flush();
+  assert.ok(env.byTestId("c2-chat-error"));
+  assert.equal(env.byTestId("c2-chat-start"), undefined);
+  const retry = env.byTestId("c2-chat-retry");
+  assert.ok(retry, "retry button rendered");
+  fail = false;
+  retry.props.onClick();
+  await env.flush();
+  assert.ok(env.byTestId("c2-chat-conv-title"));
+  assert.equal(env.byTestId("c2-chat-retry"), undefined);
+});
+
+test("chat pane disables composer and actions for a closed session", async () => {
+  const env = mountChatPane(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, live: false, status: "closed" }),
+      conversations: [{ id: 88, title: "C2 session #7 · task #5", c2_session_id: 7, c2_task_id: 5 }],
+    },
+  );
+  await env.flush();
+  assert.ok(env.byTestId("c2-chat-closed-note"));
+  assert.equal(env.byTestId("c2-chat-input").props.disabled, true);
+  assert.equal(env.byTestId("c2-chat-send").props.disabled, true);
+  assert.equal(env.byTestId("c2-takeover").props.disabled, true);
+  assert.equal(env.byTestId("c2-rail-kill").props.disabled, true);
+  assert.equal(env.byTestId("c2-chat-stop-agent").props.disabled, true);
+  assert.equal(env.byTestId("c2-pause-hint").props.disabled, true);
+});
+
+test("chat pane clears a transient polling error after a successful tick", async () => {
+  let fail = true;
+  const env = mountChatPane(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5 }),
+      conversations: [{ id: 88, title: "C2 session #7 · task #5", c2_session_id: 7, c2_task_id: 5 }],
+      api: {
+        conversationMessages: async () => {
+          if (fail) throw new Error("");
+          return { items: [], cursor: 0, running: false };
+        },
+      },
+    },
+  );
+  await env.flush();
+  assert.ok(env.byTestId("c2-chat-error"));
+  fail = false;
+  const poll = env.timers.find((t) => t.interval && !t.cleared);
+  assert.ok(poll, "poll interval scheduled");
+  poll.fn();
+  await env.flush();
+  assert.equal(env.byTestId("c2-chat-error"), undefined);
+});
+
+test("phone peek chat toggle expands the drawer and toggles chat", async () => {
+  let snaps = 0;
+  let toggles = 0;
+  const env = mountRail({
+    tier: "phone",
+    snap: "peek",
+    viewportHeight: 844,
+    onSnapChange: (snap) => {
+      if (snap === "half") snaps += 1;
+    },
+    onToggleChat: () => {
+      toggles += 1;
+    },
+  });
+  env.byTestId("c2-phone-chat-toggle").props.onClick();
+  assert.equal(snaps, 1);
+  assert.equal(toggles, 1);
+});
+
+test("chat pane rejects stale conversations response after switching session", async () => {
+  const resolvers = [];
+  const env = mountChatPane(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5 }),
+      api: {
+        conversations: () => new Promise((resolve) => resolvers.push(resolve)),
+      },
+    },
+  );
+  env.render();
+  assert.equal(resolvers.length, 1);
+  env.setProps({ session: makeSession({ id: 8, task_id: 5 }) });
+  env.render();
+  assert.equal(resolvers.length, 2);
+  // Old session response arrives after the switch and must be dropped.
+  resolvers[0]([{ id: 88, title: "old", c2_session_id: 7, c2_task_id: 5 }]);
+  await env.flush();
+  assert.equal(env.byTestId("c2-chat-conv-title"), undefined);
+  resolvers[1]([]);
+  await env.flush();
+  assert.ok(env.byTestId("c2-chat-start"));
+});
+
+test("rail chat toggle shows the embedded chat pane and a back control", async () => {
+  let toggled = 0;
+  const env = mountRail(
+    {
+      selectedId: 7,
+      selectedSlot: { id: 7, state: "ready", session: makeSession({ id: 7 }) },
+      chatPane: { type: "div", props: { "data-testid": "c2-chat-slot" } },
+      onToggleChat: () => {
+        toggled += 1;
+      },
+    },
+    {},
+  );
+  env.byTestId("c2-rail-chat-toggle").props.onClick();
+  assert.equal(toggled, 1);
+  env.setProps({ chatOpen: true });
+  assert.ok(env.byTestId("c2-rail-chat-view"));
+  assert.ok(env.byTestId("c2-chat-slot"));
+  assert.ok(env.byTestId("c2-rail-chat-back"));
+});
+
+test("linkage panel ignores findings without finding_id and honours detached footholds", async () => {
+  const env = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, asset_id: 11, foothold_id: 21, origin: "foothold", finding_ids: [] }),
+      assets: LINKAGE_ASSETS,
+      footholds: [
+        ...LINKAGE_FOOTHOLDS,
+        { id: 24, task_id: 0, asset_id: null, label: "fh-detached", ip: "10.0.0.20", status: "active" },
+      ],
+      findings: [
+        { id: "9001", vulnclass: "node-only", severity: "high", status: "open", assets: [{ id: "11" }] },
+        { id: "77", finding_id: "77", name: "Real RCE", vulnclass: "rce", severity: "high", status: "pending", assets: [{ id: "11" }] },
+      ],
+    },
+  );
+  await env.flush();
+  assert.doesNotMatch(env.text(), /node-only/);
+  assert.match(env.text(), /Real RCE/);
+  assert.match(env.text(), /fh-detached/);
+  assert.doesNotMatch(env.text(), /A linked finding's assets do not include the session asset/);
+});
+
+test("linkage warnings flag a linked finding whose assets omit the session asset", async () => {
+  const env = mountLinkagePanel(
+    {},
+    {
+      session: makeSession({ id: 7, task_id: 5, asset_id: 11, foothold_id: 21, origin: "foothold", finding_ids: [77] }),
+      assets: LINKAGE_ASSETS,
+      footholds: LINKAGE_FOOTHOLDS,
+      findings: [{ ...LINKAGE_FINDINGS[0], assets: [{ id: "99" }] }],
+    },
+  );
+  await env.flush();
+  assert.match(env.text(), /A linked finding's assets do not include the session asset/);
 });

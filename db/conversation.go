@@ -62,9 +62,13 @@ type Conversation struct {
 	Participants []string `json:"participants,omitempty"`
 	// ParentConversationID links a queued child retest thread to the chat that
 	// requested it, so the main conversation can navigate to the child.
-	ParentConversationID *int64    `json:"parent_conversation_id,omitempty"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ParentConversationID *int64 `json:"parent_conversation_id,omitempty"`
+	// C2 watch mode: a conversation bound to a C2 session/task passes that scope
+	// to the c2_session_* tools. Both null for ordinary chat threads.
+	C2SessionID *int64    `json:"c2_session_id,omitempty"`
+	C2TaskID    *int64    `json:"c2_task_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -73,14 +77,14 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, participants, parent_conversation_id, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, participants, parent_conversation_id, c2_session_id, c2_task_id, created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
 	var participants []byte
-	var parentID sql.NullInt64
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &participants, &parentID, &c.CreatedAt, &c.UpdatedAt)
+	var parentID, c2SessionID, c2TaskID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &participants, &parentID, &c2SessionID, &c2TaskID, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return c, err
 	}
@@ -90,6 +94,12 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	}
 	if parentID.Valid {
 		c.ParentConversationID = &parentID.Int64
+	}
+	if c2SessionID.Valid {
+		c.C2SessionID = &c2SessionID.Int64
+	}
+	if c2TaskID.Valid {
+		c.C2TaskID = &c2TaskID.Int64
 	}
 	if len(participants) > 0 {
 		if err := json.Unmarshal(participants, &c.Participants); err != nil {
@@ -121,6 +131,13 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 // by participants[0] (the primary agent, equal to agentKey) and up to two more
 // agents. A nil/empty list creates the ordinary single-agent thread.
 func (d *DB) CreateConversationWithParticipants(agentKey, title string, llmProfileID *int64, participants []string) (*Conversation, error) {
+	return d.CreateConversationWithC2(agentKey, title, llmProfileID, participants, nil, nil)
+}
+
+// CreateConversationWithC2 opens a chat thread optionally bound to a C2
+// session/task (operator chat watch mode). The binding persists on the
+// conversation row and is passed to the c2_session_* tools on each turn.
+func (d *DB) CreateConversationWithC2(agentKey, title string, llmProfileID *int64, participants []string, c2SessionID, c2TaskID *int64) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -131,8 +148,8 @@ func (d *DB) CreateConversationWithParticipants(agentKey, title string, llmProfi
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id, participants) VALUES ($1, $2, NULL, $3::jsonb)
-RETURNING `+convCols, agentKey, title, participantsJSON(participants)))
+INSERT INTO conversations(agent_key, title, llm_profile_id, participants, c2_session_id, c2_task_id) VALUES ($1, $2, NULL, $3::jsonb, $4, $5)
+RETURNING `+convCols, agentKey, title, participantsJSON(participants), c2SessionID, c2TaskID))
 	if err != nil {
 		return nil, err
 	}

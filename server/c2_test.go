@@ -686,6 +686,11 @@ func TestC2TokenAPIAndAudit(t *testing.T) {
 	if tok, err := e.m.TokenForAgent("mainagent", task.N); err != nil || tok == "" {
 		t.Fatalf("mainagent token: %q err=%v", tok, err)
 	}
+	// The built-in solo pentest agent ("pentest") is the task-scoped pentester
+	// agent key in ARTIFEX, so it must be allowed just like "pentester".
+	if tok, err := e.m.TokenForAgent("pentest", task.N); err != nil || tok == "" {
+		t.Fatalf("pentest token: %q err=%v", tok, err)
+	}
 	if _, err := e.m.TokenForAgent("planner", task.N); !errors.Is(err, ErrC2AgentDenied) {
 		t.Fatalf("planner token err=%v", err)
 	}

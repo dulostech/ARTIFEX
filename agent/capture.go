@@ -2,10 +2,11 @@ package agent
 
 import (
 	"context"
-	"github.com/sebastianmkk/artifex/locale"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sebastianmkk/artifex/locale"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -27,6 +28,9 @@ import (
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	if opts.Transcript != nil && opts.SessionID != "" {
+		ctx = withTranscriptRedaction(ctx, opts.Transcript, opts.SessionID)
+	}
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 	return captureRunSession(ctx, s, input, emit)
@@ -43,10 +47,15 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 // captureRunSessionTurns is captureRunSession plus the SDK turn count of the run,
 // so a caller running several prompts on one session can hold the overall budget.
 func captureRunSessionTurns(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, int, error) {
+	if tx, sessionID := transcriptRedactionTargetFrom(ctx); tx != nil {
+		redactor := newTranscriptRedactor(tx, sessionID)
+		defer redactor.redact()
+	}
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
+		r = redactC2TaskTokenActivity(r)
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
 		}
@@ -255,4 +264,16 @@ func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
 		}
 	}
 	return entries
+}
+
+// redactC2TaskTokenActivity keeps the ephemeral C2 task token out of persisted
+// activity and transcript detail. The model still receives the raw token in the
+// live tool result (it needs it for the reverse-shell bootstrap); only the
+// recorded summary/detail is redacted. Applied to every activity so a token
+// echoed by c2_task_token, a bootstrap command, terminal output read back, or
+// assistant text never lands in the conversation transcript.
+func redactC2TaskTokenActivity(r db.Activity) db.Activity {
+	r.Detail = db.RedactC2Tokens(r.Detail)
+	r.Summary = db.RedactC2Tokens(r.Summary)
+	return r
 }

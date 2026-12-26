@@ -71,6 +71,11 @@ test("backend field errors map onto known form fields", () => {
     status: 400,
   });
   assert.deepEqual(apiErrorToField(new Error(""), ["listen_port"]), { field: null, message: "request failed", status: null });
+  assert.deepEqual(apiErrorToField(new Error(""), ["listen_port"], "localized fallback"), {
+    field: null,
+    message: "localized fallback",
+    status: null,
+  });
   assert.equal(tokenErrorHint(503, "token"), "c2.tokenMasterKeyHint");
   assert.equal(tokenErrorHint(409, "token"), "c2.tokenRevokedHint");
   assert.equal(tokenErrorHint(500, null), null);

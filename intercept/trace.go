@@ -49,7 +49,7 @@ type Trace struct {
 
 func WithTrace(ctx context.Context, user string, prior []db.InterceptContextEntry) (context.Context, *Trace) {
 	t := &Trace{runID: rand.Text(), calls: make(map[string]*tracedCall)}
-	t.user, t.userCut = bounded(user, promptLimit)
+	t.user, t.userCut = bounded(db.RedactC2Tokens(user), promptLimit)
 	for _, e := range prior {
 		t.append(e)
 	}
@@ -58,6 +58,7 @@ func WithTrace(ctx context.Context, user string, prior []db.InterceptContextEntr
 
 func (t *Trace) append(e db.InterceptContextEntry) {
 	var cut bool
+	e.Text = db.RedactC2Tokens(e.Text)
 	e.Text, cut = bounded(e.Text, entryLimit)
 	e.Truncated = e.Truncated || cut
 	t.cut = t.cut || e.Truncated
@@ -135,6 +136,7 @@ func (t *Trace) Complete(id, output string, isError bool) {
 	if isError {
 		status = "failed"
 	}
+	output = db.RedactC2Tokens(output)
 	out, cut := bounded(output, outputLimit)
 	c.complete(status, out, cut)
 }
@@ -153,15 +155,31 @@ func (t *Trace) Finish() {
 	}
 }
 
+func pendingActivityDetail(pendingID int64, toolName string, input []byte) string {
+	detail, _ := json.Marshal(map[string]any{
+		"pending_id": pendingID,
+		"tool":       toolName,
+		"input":      json.RawMessage(db.RedactC2TokensBytes(input)),
+	})
+	return string(detail)
+}
+
 func auditFor(ctx context.Context, dec Decision, input []byte, status string) *db.InterceptAudit {
 	a, ok := ctx.Value(callKey{}).(db.InterceptAudit)
 	if !ok {
 		a = db.InterceptAudit{Correlation: "unavailable", InputDigest: digestInput(input), CapturedAt: time.Now().UTC()}
 	}
-	a.InitialAction, a.InitialReason = dec.Action, dec.Message
+	a.InitialAction, a.InitialReason = dec.Action, db.RedactC2Tokens(dec.Message)
 	a.ModelFallback = dec.ModelFallback
 	a.ModelInput, a.ModelInputDigest = dec.ModelInput, dec.ModelInputDigest
+	if len(a.ModelInput) > 0 {
+		a.ModelInput = db.RedactC2TokensBytes(a.ModelInput)
+	}
 	a.RuleName, a.ConfigDigest, a.ProfileID = dec.RuleName, dec.ConfigDigest, dec.ProfileID
+	a.UserMessage = db.RedactC2Tokens(a.UserMessage)
+	for i := range a.Context {
+		a.Context[i].Text = db.RedactC2Tokens(a.Context[i].Text)
+	}
 	a.ExecutionStatus = "not_started"
 	if status == "allowed" {
 		a.EffectiveAction, a.ExecutionStatus = "allow", "awaiting_result"

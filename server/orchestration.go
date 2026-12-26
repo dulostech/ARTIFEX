@@ -46,7 +46,8 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools = append(tools, s.findingRetestQueueTools(locale.FromContext(ctx))...)
 	tools = append(tools, s.conversationFindingTools(locale.FromContext(ctx))...)
 	tools = append(tools, s.chainAnalysisTools(locale.FromContext(ctx))...)
-	tools = append(tools, s.platformTools(locale.FromContext(ctx))...) // Platform tools for Auto to create/edit skills, tools, and MCP servers.
+	tools = append(tools, s.platformTools(locale.FromContext(ctx))...)   // Platform tools for Auto to create/edit skills, tools, and MCP servers.
+	tools = append(tools, s.c2Tools(locale.FromContext(ctx))...)        // C2 agent tools (Phase 2): bound to pentester/pentest + mainagent.
 	custom, err := s.customToolsForLanguage(locale.FromContext(ctx))
 	if err != nil {
 		log.Printf(locale.Text(locale.ServerDefault(), "[custom-tool] Loading failed: %v"), err)

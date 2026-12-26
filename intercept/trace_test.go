@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -132,4 +133,43 @@ func TestTraceConcurrentDistinctCalls(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestTraceRedactsC2Tokens(t *testing.T) {
+	const tok = "c2t_tracefixture123"
+	ctx, trace := WithTrace(context.Background(), "user prompt "+tok,
+		[]db.InterceptContextEntry{{Kind: "tool_result", Text: "prior output " + tok}})
+	input := []byte(`{"command":"echo ` + tok + `"}`)
+	trace.Start("c1", "Bash", input)
+	trace.Append(db.InterceptContextEntry{Kind: "text", Text: "assistant " + tok})
+	a := auditFor(WithCall(ctx, "Bash", input), Decision{
+		Action:     "ask",
+		Message:    "reason " + tok,
+		ModelInput: json.RawMessage(`{"messages":["` + tok + `"]}`),
+	}, input, "pending")
+	if a.InputDigest != digestInput(input) {
+		t.Fatal("input digest must stay tied to the raw tool input")
+	}
+	if strings.Contains(a.UserMessage, tok) || strings.Contains(a.InitialReason, tok) || strings.Contains(string(a.ModelInput), tok) {
+		t.Fatalf("audit leaked token: %+v", a)
+	}
+	for _, e := range a.Context {
+		if strings.Contains(e.Text, tok) {
+			t.Fatalf("audit context leaked token: %+v", a.Context)
+		}
+	}
+	var got string
+	trace.bind("c1", func(status, output string, cut bool) { got = status + ":" + output })
+	trace.Complete("c1", "result "+tok, false)
+	if strings.Contains(got, tok) || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("completed output leaked token: %q", got)
+	}
+	detail := pendingActivityDetail(42, "Bash", []byte(`{"command":"echo `+tok+`"}`))
+	if strings.Contains(detail, tok) || !strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("pending activity detail leaked token: %s", detail)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(detail), &parsed); err != nil || parsed["tool"] != "Bash" {
+		t.Fatalf("pending activity detail invalid: %v (%s)", err, detail)
+	}
 }

@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/locale"
 	"github.com/sebastianmkk/artifex/sidequestion"
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
 )
 
 type sideHTTPProvider struct {
@@ -556,5 +556,26 @@ func TestSideLocalizedCancellationPreservesQuestionAndSSE(t *testing.T) {
 	f.handler.ServeHTTP(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: snapshot") || !strings.Contains(w.Body.String(), question) || !strings.Contains(w.Body.String(), row.Error) {
 		t.Fatalf("SSE altered protocol or stored content: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSideQuestionTokenRetryIsIdempotentAndRedacted(t *testing.T) {
+	f := newSideHTTPFixture(t)
+	p, path := f.conversation(t)
+	f.checkpoint(t, p)
+	const tok = "c2t_sideRetryToken_123"
+	question := "what token " + tok + "?"
+	body := map[string]string{"question": question, "client_request_id": "token-retry"}
+	e := decodeSide(t, f.call(t, "POST", path, body, 202))
+	again := decodeSide(t, f.call(t, "POST", path, body, 200))
+	if again.ID != e.ID {
+		t.Fatalf("retry after redaction did not replay request: first=%s again=%s", e.ID, again.ID)
+	}
+	row, err := f.m.pg.SideRequest(t.Context(), e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(row.Question, tok) || !strings.Contains(row.Question, "[REDACTED]") {
+		t.Fatalf("stored side question not redacted: %q", row.Question)
 	}
 }

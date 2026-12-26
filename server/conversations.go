@@ -85,6 +85,9 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		Title        string   `json:"title"`
 		LLMProfileID *int64   `json:"llm_profile_id"`
 		Participants []string `json:"participants"`
+		// C2 watch mode: bind the thread to a C2 session. The task id is derived
+		// from the session row server-side.
+		C2SessionID *int64 `json:"c2_session_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -131,7 +134,32 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf(locale.Text(responseLanguage(w), "Title must not exceed %d characters"), maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationWithParticipants(req.AgentKey, title, req.LLMProfileID, participants)
+	var c2SessionID, c2TaskID *int64
+	if req.C2SessionID != nil {
+		sid := *req.C2SessionID
+		if sid <= 0 {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "c2_session_id must be positive"))
+			return
+		}
+		m := s.ensureC2()
+		if m.pg == nil {
+			writeErr(w, 500, locale.Text(responseLanguage(w), "database unavailable"))
+			return
+		}
+		sess, err := m.pg.GetC2Session(sid)
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		if sess == nil {
+			writeErr(w, 404, locale.Text(responseLanguage(w), "C2 session not found"))
+			return
+		}
+		c2SessionID = &sid
+		tid := sess.TaskID
+		c2TaskID = &tid
+	}
+	c, err := pg.CreateConversationWithC2(req.AgentKey, title, req.LLMProfileID, participants, c2SessionID, c2TaskID)
 	if err != nil {
 		writeError(w, 500, err)
 		return
@@ -815,6 +843,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if ctx.Err() != nil {
 		return
 	}
+	// C2 watch mode: a conversation bound to a C2 session passes its task/session
+	// scope to the c2_session_* tools once the turn is armed below; clearing the
+	// control-plane stop flag happens only when a new agent turn actually starts.
 	if c.AgentKey == db.ChainAnalystAgentKey {
 		// Chain analysis is read/analysis-only: no shell, file writes, WebFetch or
 		// MCP tools for any participant, matching the documented no-probing
@@ -898,6 +929,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	s.setSteeringParticipants(busyKey, []string{agentKey})
+	// The turn is armed: attach the C2 session/task scope and clear a stopped
+	// agent flag because a new agent turn is starting.
+	ctx = s.c2ConversationScope(ctx, c)
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)

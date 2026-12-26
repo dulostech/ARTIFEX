@@ -71,6 +71,7 @@ import type { Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { C2AgentRail } from "./c2-agent-rail";
+import { C2ChatPane } from "./c2-chat-pane";
 import { C2SessionPane } from "./c2-session-pane";
 import { C2SessionsView } from "./c2-sessions-view";
 import { C2SettingsView } from "./c2-settings-view";
@@ -105,6 +106,7 @@ export function C2Workspace() {
   const [railWidthPreview, setRailWidthPreview] = React.useState<number | null>(null);
   const [killTarget, setKillTarget] = React.useState<C2SessionDTO | null>(null);
   const [killBusy, setKillBusy] = React.useState(false);
+  const [railChatOpen, setRailChatOpen] = React.useState(false);
 
   const openTabsRef = React.useRef<number[]>([]);
   const slotsRef = React.useRef<Record<number, C2SessionSlot>>({});
@@ -126,6 +128,12 @@ export function C2Workspace() {
   }, []);
 
   const tier: C2Tier = c2Tier(viewport.width);
+
+  const selectedSessionKey = parseSessionTabId(activeTab);
+  React.useEffect(() => {
+    void selectedSessionKey;
+    setRailChatOpen(false);
+  }, [selectedSessionKey]);
 
   const applyTabs = React.useCallback((ids: number[]) => {
     openTabsRef.current = ids;
@@ -418,6 +426,15 @@ export function C2Workspace() {
         updateSlot(id, { id, state: "ready", session });
         setSessionList((current) => current.map((item) => (item.id === id ? session : item)));
       }
+    },
+    [updateSlot],
+  );
+
+  const updateSessionDto = React.useCallback(
+    (dto: C2SessionDTO) => {
+      if (!mountedRef.current) return;
+      updateSlot(dto.id, { id: dto.id, state: "ready", session: dto });
+      setSessionList((current) => current.map((item) => (item.id === dto.id ? dto : item)));
     },
     [updateSlot],
   );
@@ -802,6 +819,8 @@ export function C2Workspace() {
                   onDetach={detachTab}
                   onClosedLocally={handleClosedLocally}
                   onAgentInput={handleAgentInput}
+                  onSessionUpdate={updateSessionDto}
+                  onLog={logAction}
                 />
               </div>
             );
@@ -876,6 +895,25 @@ export function C2Workspace() {
             onOpenSessions={() => selectTab("sessions")}
             onToggleCollapse={() => setRailPrefs((current) => ({ ...current, collapsed: !current.collapsed }))}
             onSnapChange={(snap: C2PhoneSnap) => setRailPrefs((current) => ({ ...current, phoneSnap: snap }))}
+            chatOpen={railChatOpen}
+            onToggleChat={() => setRailChatOpen((v) => !v)}
+            chatPane={
+              selectedSlot?.state === "ready" ? (
+                <C2ChatPane
+                  key={selectedSlot.session.id}
+                  session={selectedSlot.session}
+                  c2Enabled={c2Enabled}
+                  pausedHint={!!pausedHints[selectedSlot.session.id]}
+                  onTogglePause={() => togglePauseHint(selectedSlot.session.id)}
+                  onTakeOver={() => {
+                    void takeOver(selectedSlot.session.id);
+                  }}
+                  onAgentStopped={setAgentStoppedLocal}
+                  onKillRequest={(session) => setKillTarget(session)}
+                  onLog={logAction}
+                />
+              ) : undefined
+            }
           />
         </aside>
       </div>

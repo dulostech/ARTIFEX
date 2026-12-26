@@ -46,17 +46,18 @@ func (s *Server) listFootholds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.footholdRows(db.FootholdFilter{
-		TaskID:        int64(atoiDefault(q.Get("task_id"), 0)),
-		CompanyID:     int64(atoiDefault(q.Get("company_id"), 0)),
-		Status:        strings.TrimSpace(q.Get("status")),
-		Company:       strings.TrimSpace(q.Get("company")),
-		Query:         strings.TrimSpace(q.Get("q")),
-		Tier:          strings.ToUpper(strings.TrimSpace(q.Get("tier"))),
-		TTP:           strings.TrimSpace(q.Get("ttp")),
-		Tactic:        strings.ToLower(strings.TrimSpace(q.Get("tactic"))),
-		IncludeClosed: q.Get("include_closed") == "true" || q.Get("include_closed") == "1",
-		Limit:         limit,
-		Offset:        offset,
+		TaskID:          int64(atoiDefault(q.Get("task_id"), 0)),
+		CompanyID:       int64(atoiDefault(q.Get("company_id"), 0)),
+		Status:          strings.TrimSpace(q.Get("status")),
+		Company:         strings.TrimSpace(q.Get("company")),
+		Query:           strings.TrimSpace(q.Get("q")),
+		Tier:            strings.ToUpper(strings.TrimSpace(q.Get("tier"))),
+		TTP:             strings.TrimSpace(q.Get("ttp")),
+		Tactic:          strings.ToLower(strings.TrimSpace(q.Get("tactic"))),
+		IncludeClosed:   q.Get("include_closed") == "true" || q.Get("include_closed") == "1",
+		IncludeDetached: q.Get("include_detached") == "true" || q.Get("include_detached") == "1",
+		Limit:           limit,
+		Offset:          offset,
 	})
 	if err != nil {
 		writeError(w, 500, err)

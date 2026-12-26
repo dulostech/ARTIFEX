@@ -165,10 +165,14 @@ export interface C2ApiErrorInfo {
 
 // apiErrorToField extracts the backend's field-level error contract
 // `{error, field}` while staying safe for network/unknown errors.
-export function apiErrorToField(err: unknown, knownFields: readonly string[]): C2ApiErrorInfo {
+export function apiErrorToField(
+  err: unknown,
+  knownFields: readonly string[],
+  fallbackMessage = "request failed",
+): C2ApiErrorInfo {
   const e = err as { message?: unknown; field?: unknown; status?: unknown } | null;
   const rawMessage = typeof e?.message === "string" ? e.message.trim() : "";
-  const message = rawMessage || "request failed";
+  const message = rawMessage || fallbackMessage;
   const rawField = typeof e?.field === "string" ? e.field : null;
   const field = rawField && knownFields.includes(rawField) ? rawField : null;
   const status = typeof e?.status === "number" ? e.status : null;

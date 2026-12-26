@@ -1123,6 +1123,10 @@ export interface Conversation {
   participants?: string[];
   // Queued child retest threads only: the chat conversation that requested them.
   parent_conversation_id?: number;
+  // C2 watch mode: conversation bound to a C2 session/task (c2_task_id derived
+  // server-side from the session); absent for ordinary chat threads.
+  c2_session_id?: number | null;
+  c2_task_id?: number | null;
   created_at: string;
   updated_at: string;
 }

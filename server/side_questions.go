@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/llmrec"
 	"github.com/sebastianmkk/artifex/locale"
 	"github.com/sebastianmkk/artifex/sidequestion"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 type sideRun struct {
@@ -363,7 +363,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		writeError(w, 500, err)
 		return
 	} else if existing != nil {
-		if existing.Question != in.Question {
+		if existing.Question != db.RedactC2Tokens(in.Question) {
 			writeErr(w, 409, locale.Text(responseLanguage(w), "A request ID cannot be reused for a different question"))
 			return
 		}

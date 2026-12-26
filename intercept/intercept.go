@@ -579,7 +579,7 @@ func defaultMessage(action, name string, langs ...locale.Lang) string {
 func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolName string, input []byte, status string) {
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
-	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)
+	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, db.RedactC2TokensBytes(input), status, db.RedactC2Tokens(dec.Message), audit)
 	if err == nil {
 		i.bindResult(ctx, id, audit)
 	}
@@ -599,7 +599,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	taskEmit := taskEmitFromCtx(ctx)
 
 	audit := auditFor(ctx, dec, input, "pending")
-	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
+	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, db.RedactC2TokensBytes(input), db.RedactC2Tokens(dec.Message), audit)
 	if err != nil {
 		return false
 	}
@@ -614,15 +614,11 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		return saved.Status == "allowed" || (saved.Audit != nil && saved.Audit.EffectiveAction == "allow")
 	}
 
-	detail, _ := json.Marshal(map[string]any{
-		"pending_id": pendingID,
-		"tool":       toolName,
-		"input":      json.RawMessage(input),
-	})
+	detail := pendingActivityDetail(pendingID, toolName, input)
 	activity := db.Activity{
 		Kind:    "intercept_request",
 		Summary: fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Tool %s requests approval (#%d)"), toolName, pendingID),
-		Detail:  string(detail),
+		Detail:  detail,
 	}
 
 	if convID != 0 {

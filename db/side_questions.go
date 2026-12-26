@@ -7,8 +7,8 @@ import (
 	"errors"
 	"github.com/sebastianmkk/artifex/locale"
 
-	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/google/uuid"
+	"github.com/sebastianmkk/artifex/sidequestion"
 )
 
 var ErrSideBusy = locale.NewError("A side question is already being answered in this conversation")
@@ -40,8 +40,16 @@ func nullableSideID(id int64) any {
 	return id
 }
 
-func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) error {
+func redactedSideSnapshot(s sidequestion.Snapshot) ([]byte, error) {
 	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return RedactC2TokensBytes(b), nil
+}
+
+func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) error {
+	b, err := redactedSideSnapshot(s)
 	if err != nil {
 		return err
 	}
@@ -170,9 +178,10 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM side_question_sessions WHERE session_key=$1 FOR UPDATE`, s.Parent.Key()).Scan(&generation); err != nil {
 		return nil, false, err
 	}
+	storedQuestion := RedactC2Tokens(question)
 	e, err := scanSide(tx.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND generation=$2 AND client_id=$3`, s.Parent.Key(), generation, clientID))
 	if err == nil {
-		if e.Question != question {
+		if e.Question != storedQuestion {
 			return nil, false, locale.Errorf("The same request ID cannot be used for different questions")
 		}
 		return &e, false, tx.Commit()
@@ -191,7 +200,7 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 	if err != nil {
 		return nil, false, err
 	}
-	e, err = scanSide(tx.QueryRowContext(ctx, `INSERT INTO side_question_requests(id,session_key,generation,client_id,question,status,model,snapshot_at) VALUES($1,$2,$3,$4,$5,'running',$6,$7) RETURNING `+sideCols, uuid.NewString(), s.Parent.Key(), generation, clientID, question, string(model), s.CapturedAt))
+	e, err = scanSide(tx.QueryRowContext(ctx, `INSERT INTO side_question_requests(id,session_key,generation,client_id,question,status,model,snapshot_at) VALUES($1,$2,$3,$4,$5,'running',$6,$7) RETURNING `+sideCols, uuid.NewString(), s.Parent.Key(), generation, clientID, storedQuestion, string(model), s.CapturedAt))
 	if err != nil {
 		return nil, false, err
 	}
@@ -209,8 +218,9 @@ func (d *DB) UpdateSideRequest(ctx context.Context, e sidequestion.Exchange) (bo
 	if err != nil {
 		return false, err
 	}
+	info = RedactC2TokensBytes(info)
 	r, err := d.ExecContext(ctx, `UPDATE side_question_requests r SET answer=$2,status=$3,error=$4,sequence=$5,usage=$6,context_info=$7
-WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=r.session_key AND s.generation=r.generation)`, e.ID, e.Answer, e.Status, e.Error, e.Sequence, string(usage), string(info))
+WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=r.session_key AND s.generation=r.generation)`, e.ID, RedactC2Tokens(e.Answer), e.Status, RedactC2Tokens(e.Error), e.Sequence, string(usage), string(info))
 	if err != nil {
 		return false, err
 	}
@@ -265,8 +275,16 @@ AND status='completed' AND ordinal>$3 AND ordinal<$4 ORDER BY ordinal LIMIT 20`,
 	return out, rows.Err()
 }
 
+func redactedSideMemory(m sidequestion.Memory) ([]byte, error) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return RedactC2TokensBytes(raw), nil
+}
+
 func (d *DB) SaveSideMemory(ctx context.Context, e sidequestion.Exchange, memory sidequestion.Memory) error {
-	raw, err := json.Marshal(memory)
+	raw, err := redactedSideMemory(memory)
 	if err != nil {
 		return err
 	}

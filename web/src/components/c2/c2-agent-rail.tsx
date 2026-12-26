@@ -48,6 +48,9 @@ interface C2AgentRailProps {
   onOpenSessions: () => void;
   onToggleCollapse: () => void;
   onSnapChange: (snap: C2PhoneSnap) => void;
+  chatOpen: boolean;
+  onToggleChat: () => void;
+  chatPane?: React.ReactNode;
 }
 
 function railStatus(
@@ -84,6 +87,9 @@ export function C2AgentRail({
   onOpenSessions,
   onToggleCollapse,
   onSnapChange,
+  chatOpen,
+  onToggleChat,
+  chatPane,
 }: C2AgentRailProps) {
   "use no memo";
   const { t: swt } = useI18n();
@@ -172,6 +178,21 @@ export function C2AgentRail({
           ) : (
             <span className="truncate text-xs text-muted-foreground">{swt("c2.agentRail")}</span>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-1 h-7 shrink-0 px-1.5 text-[11px]"
+            aria-pressed={chatOpen}
+            data-testid="c2-phone-chat-toggle"
+            onClick={() => {
+              if (snap === "peek") onSnapChange("half");
+              onToggleChat();
+            }}
+          >
+            <MessageSquareIcon className="size-3.5" />
+            {swt("c2.chatTitle")}
+          </Button>
           <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             {snap === "peek" ? <ChevronUpIcon className="size-3.5" /> : <ChevronDownIcon className="size-3.5" />}
             {agentEvents.length > 0 ? agentEvents.length : null}
@@ -197,6 +218,18 @@ export function C2AgentRail({
               <span className="ml-auto truncate text-[11px] text-muted-foreground" data-testid="c2-rail-status">
                 {swt(status.key)}
               </span>
+              <Button
+                type="button"
+                size="sm"
+                variant={chatOpen ? "secondary" : "ghost"}
+                className="h-7 shrink-0 px-1.5 text-[11px]"
+                aria-pressed={chatOpen}
+                aria-label={chatOpen ? swt("c2.chatBack") : swt("c2.chatTitle")}
+                data-testid="c2-rail-chat-toggle"
+                onClick={onToggleChat}
+              >
+                <MessageSquareIcon className="size-3.5" />
+              </Button>
             </>
           ) : null}
         </div>
@@ -207,6 +240,18 @@ export function C2AgentRail({
         style={{ display: bodyDisplay }}
         data-testid="c2-rail-body"
       >
+        {chatOpen && chatPane ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="c2-rail-chat-view">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b px-2 py-1">
+              <span className="truncate text-xs font-semibold">{swt("c2.chatTitle")}</span>
+              <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={onToggleChat} data-testid="c2-rail-chat-back">
+                {swt("c2.chatBack")}
+              </Button>
+            </div>
+            {chatPane}
+          </div>
+        ) : (
+        <>
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           <div className="flex flex-col gap-3">
             <section aria-label={swt("c2.sessionContext")} className="space-y-1.5">
@@ -377,6 +422,8 @@ export function C2AgentRail({
           {dto ? swt(status.key) : ""}
           {latestActivity ? ` · ${latestActivity.preview}` : ""}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

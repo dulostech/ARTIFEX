@@ -439,19 +439,18 @@ func c2TokenErrorReason(err error) string {
 	return "error"
 }
 
-// TokenForAgent is the Phase 2 agent-tool entry point. Only pentester and
-// mainagent may retrieve tokens; all other agent keys are denied. Token access
-// is audited without ever logging the token value.
+// TokenForAgent is the agent-tool entry point for task token retrieval. Only
+// pentester/pentest and mainagent may retrieve tokens; all other agent keys are
+// denied. Any task id is allowed (no per-task ACL). Token access is audited
+// without ever logging the token value.
 func (m *c2Manager) TokenForAgent(agentKey string, taskID int64) (string, error) {
-	key := strings.ToLower(strings.TrimSpace(agentKey))
-	switch key {
-	case "pentester", "mainagent":
-	default:
-		m.audit("agent:"+agentKey, "token_retrieve", taskID, 0, "denied", map[string]any{"reason": "agent_not_allowlisted"})
+	key := normalizeC2AgentKey(agentKey)
+	if !c2AgentAllowlisted(key) {
+		m.audit("agent:"+key, "token_retrieve", taskID, 0, "denied", map[string]any{"reason": "agent_not_allowlisted"})
 		return "", ErrC2AgentDenied
 	}
 	if m.pg == nil {
-		m.audit("agent:"+agentKey, "token_retrieve", taskID, 0, "error", map[string]any{"reason": "database_unavailable"})
+		m.audit("agent:"+key, "token_retrieve", taskID, 0, "error", map[string]any{"reason": "database_unavailable"})
 		return "", errors.New("database unavailable")
 	}
 	m.lifecycleMu.Lock()
@@ -462,14 +461,45 @@ func (m *c2Manager) TokenForAgent(agentKey string, taskID int64) (string, error)
 	}
 	m.lifecycleMu.Unlock()
 	if err != nil {
-		m.audit("agent:"+agentKey, "token_retrieve", taskID, 0, "error", map[string]any{"reason": c2TokenErrorReason(err)})
+		m.audit("agent:"+key, "token_retrieve", taskID, 0, "error", map[string]any{"reason": c2TokenErrorReason(err)})
 		return "", err
 	}
 	if before.Status == "missing" {
-		m.audit("agent:"+agentKey, "token_generate", taskID, 0, "ok", map[string]any{"reason": "lazy_backfill"})
+		m.audit("agent:"+key, "token_generate", taskID, 0, "ok", map[string]any{"reason": "lazy_backfill"})
 	}
-	m.audit("agent:"+agentKey, "token_retrieve", taskID, 0, "ok", nil)
+	m.audit("agent:"+key, "token_retrieve", taskID, 0, "ok", nil)
 	return token, nil
+}
+
+// validateC2Origin applies the plan's triage rules for a session origin change:
+// rce requires at least one linked same-task finding (any finding status);
+// foothold requires a linked foothold; manual may remain unlinked.
+func (m *c2Manager) validateC2Origin(row *db.C2Session, origin string) *C2FieldError {
+	switch origin {
+	case "rce":
+		hasSameTaskFinding := false
+		for _, fid := range row.FindingIDs {
+			f, err := m.pg.GetFinding(fid)
+			if err != nil {
+				return newC2FieldError(http.StatusInternalServerError, "origin", err.Error())
+			}
+			if f != nil && f.TaskID != nil && *f.TaskID == row.TaskID {
+				hasSameTaskFinding = true
+				break
+			}
+		}
+		if !hasSameTaskFinding {
+			return newC2FieldError(http.StatusBadRequest, "origin", "origin=rce requires at least one linked same-task finding")
+		}
+	case "foothold":
+		if row.FootholdID == nil {
+			return newC2FieldError(http.StatusBadRequest, "origin", "origin=foothold requires a linked foothold")
+		}
+	case "manual":
+	default:
+		return newC2FieldError(http.StatusBadRequest, "origin", "origin must be rce, foothold, or manual")
+	}
+	return nil
 }
 
 func (s *Server) c2ListSessions(w http.ResponseWriter, r *http.Request) {
@@ -587,32 +617,8 @@ func (s *Server) c2SetOrigin(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := strings.TrimSpace(req.Origin)
 	m := s.ensureC2()
-	switch origin {
-	case "rce":
-		hasSameTaskFinding := false
-		for _, fid := range row.FindingIDs {
-			f, err := m.pg.GetFinding(fid)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err)
-				return
-			}
-			if f != nil && f.TaskID != nil && *f.TaskID == row.TaskID {
-				hasSameTaskFinding = true
-				break
-			}
-		}
-		if !hasSameTaskFinding {
-			writeC2FieldError(w, http.StatusBadRequest, "origin", "origin=rce requires at least one linked same-task finding")
-			return
-		}
-	case "foothold":
-		if row.FootholdID == nil {
-			writeC2FieldError(w, http.StatusBadRequest, "origin", "origin=foothold requires a linked foothold")
-			return
-		}
-	case "manual":
-	default:
-		writeC2FieldError(w, http.StatusBadRequest, "origin", "origin must be rce, foothold, or manual")
+	if fe := m.validateC2Origin(row, origin); fe != nil {
+		writeC2FieldError(w, fe.Status, fe.Field, fe.Message)
 		return
 	}
 	if err := m.pg.SetC2SessionOrigin(row.ID, origin); err != nil {

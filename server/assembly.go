@@ -262,7 +262,13 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, metadata ...map[
 			if row.System {
 				prepared = translatedToolMetadata(prepared, localized[row.Key], locale.FromContext(ctx))
 			}
-			return meterTool(prepared, pg, row.Key, agentKey, runInfo)
+			prepared = meterTool(prepared, pg, row.Key, agentKey, runInfo)
+			if isC2AgentToolName(row.Key) {
+				// Stamp the calling agent key into ctx; the handler enforces the
+				// C2 agent allowlist even though the row may be bound elsewhere.
+				prepared = c2AgentScopedTool(agentKey, prepared)
+			}
+			return prepared
 		}
 		out := tools[:0:0]
 		for _, t := range tools {

@@ -523,6 +523,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.tx != nil { // persist raw LLM conversation; one file per worked intent
 		opts.Transcript = w.tx
 		opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
+		ctx = withTranscriptRedaction(ctx, w.tx, opts.SessionID)
 	}
 	intentID := intent.ID
 	emitWrap := func(r db.Activity) {

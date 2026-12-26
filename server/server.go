@@ -267,6 +267,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedFindingRetestQueueTools()  // Sequential child retests queued from a chat (opt-in per agent binding).
 		s.seedConversationFindingTools() // Cross-task finding search for chats without task context.
 		s.seedChainAnalyst()             // Chain analysis tools bound to the built-in chain analyst.
+		s.seedC2Tools()                  // C2 agent tools (Phase 2) bound to pentester/pentest + mainagent.
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // Detect and store the Python interpreter for custom scripts at startup, only when empty.
 		go newScheduler(s).Run(s.ctx) // P3 timer/finding/goal-event trigger scheduling for custom agents only.
