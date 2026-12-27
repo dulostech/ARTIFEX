@@ -854,6 +854,7 @@ function mountSessionsView(props = {}, options = {}) {
     onRetry() {},
     onOpenSettings() {},
     onOpenSession() {},
+    onKillRequest() {},
     ...props,
   });
   return env;
@@ -1388,15 +1389,23 @@ test("sessions view renders loading, error, empty, and populated states", () => 
   assert.ok(empty.byTestId("c2-sessions-empty"));
 
   const opened = [];
+  const killed = [];
   const populated = mountSessionsView({
     meta: makeMeta(),
-    sessionList: [makeSession({ id: 9 })],
+    sessionList: [
+      makeSession({ id: 9 }),
+      makeSession({ id: 10, live: false, status: "closed" }),
+    ],
     onOpenSession: (id) => opened.push(id),
+    onKillRequest: (session) => killed.push(session.id),
   });
   assert.ok(populated.byTestId("c2-session-row-9"));
   assert.match(populated.text(), /Live/);
   populated.byTestId("c2-open-session-9").props.onClick();
+  populated.byTestId("c2-kill-session-9").props.onClick();
   assert.deepEqual(opened, [9]);
+  assert.deepEqual(killed, [9]);
+  assert.equal(populated.byTestId("c2-kill-session-10"), undefined);
 });
 
 test("session pane renders loading, deleted, error, closed, and unavailable states", () => {

@@ -4,7 +4,7 @@ import { useI18n } from "@/i18n";
 import { getIntlLocale } from "@/i18n/runtime";
 import * as React from "react";
 
-import { AlertCircleIcon, PowerIcon, RadioTowerIcon, RefreshCwIcon, ServerIcon, Settings2Icon } from "lucide-react";
+import { AlertCircleIcon, PowerIcon, PowerOffIcon, RadioTowerIcon, RefreshCwIcon, ServerIcon, Settings2Icon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +26,7 @@ interface C2SessionsViewProps {
   onRetry: () => void;
   onOpenSettings: () => void;
   onOpenSession: (id: number) => void;
+  onKillRequest: (session: C2SessionDTO) => void;
 }
 
 function taskTitle(tasks: Task[], taskId: number): string {
@@ -45,6 +46,7 @@ export function C2SessionsView({
   onRetry,
   onOpenSettings,
   onOpenSession,
+  onKillRequest,
 }: C2SessionsViewProps) {
   "use no memo";
   const { t: swt } = useI18n();
@@ -262,14 +264,27 @@ export function C2SessionsView({
                           ) : null}
                         </div>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-testid={`c2-open-session-${session.id}`}
-                        onClick={() => onOpenSession(session.id)}
-                      >
-                        {swt("c2.openSession")}
-                      </Button>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {session.live && session.status === "active" ? (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            data-testid={`c2-kill-session-${session.id}`}
+                            onClick={() => onKillRequest(session)}
+                          >
+                            <PowerOffIcon />
+                            {swt("c2.killSession")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`c2-open-session-${session.id}`}
+                          onClick={() => onOpenSession(session.id)}
+                        >
+                          {swt("c2.openSession")}
+                        </Button>
+                      </div>
                     </div>
                   </li>
                 );

@@ -775,6 +775,7 @@ export function C2Workspace() {
                 onRetry={() => void refreshAll()}
                 onOpenSettings={() => selectTab("settings")}
                 onOpenSession={openSession}
+                onKillRequest={(session) => setKillTarget(session)}
               />
             </div>
           ) : null}
