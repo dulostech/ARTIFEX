@@ -27,6 +27,34 @@ func retestDB(t *testing.T) (*DB, int64) {
 	return d, fid
 }
 
+func TestFindingRetestConversationInheritsC2TaskScope(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	task, err := d.CreateTaskWithOptions("retest c2 scope", "scope", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid, err := d.AddFinding(task.ID, 0, "retest-scope", "Test finding", "high", "summary", "evidence", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM finding_retests WHERE finding_id=$1)`, fid)
+		_, _ = d.DeleteFinding(fid)
+		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
+		d.Close()
+	})
+	_, conv, created, err := d.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil || !created || conv == nil {
+		t.Fatalf("created=%t conv=%+v err=%v", created, conv, err)
+	}
+	if conv.C2TaskID == nil || *conv.C2TaskID != task.ID {
+		t.Fatalf("retest c2_task_id = %v want %d", conv.C2TaskID, task.ID)
+	}
+}
+
 func TestRetestAtomicDeduplicationAndHistory(t *testing.T) {
 	d, fid := retestDB(t)
 	var wg sync.WaitGroup

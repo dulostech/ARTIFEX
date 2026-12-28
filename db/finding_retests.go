@@ -116,11 +116,13 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 	}
 	var title string
 	var snapshot []byte
+	var taskID sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), $2),
 	jsonb_build_object('finding', to_jsonb(f),
 	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
-	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
-	FROM findings f WHERE f.id=$1 FOR UPDATE OF f`, findingID, locale.Text(locale.FromContext(ctx), "Uncategorized")).Scan(&title, &snapshot)
+	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb)),
+	f.task_id
+	FROM findings f WHERE f.id=$1 FOR UPDATE OF f`, findingID, locale.Text(locale.FromContext(ctx), "Uncategorized")).Scan(&title, &snapshot, &taskID)
 	if errors.Is(err, sql.ErrNoRows) && queueID != nil {
 		// The queued item vanished with its cascaded finding.
 		return nil, nil, false, ErrQueuedRetestStopped
@@ -149,8 +151,13 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 	if runes := []rune(title); len(runes) > 100 {
 		title = string(runes[:100])
 	}
-	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,participants,parent_conversation_id) VALUES ($1,$2,$3::jsonb,$4) RETURNING `+convCols,
-		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title), participantsJSON(participants), parentConversationID))
+	var c2TaskID *int64
+	if taskID.Valid && taskID.Int64 > 0 {
+		id := taskID.Int64
+		c2TaskID = &id
+	}
+	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,participants,parent_conversation_id,c2_task_id) VALUES ($1,$2,$3::jsonb,$4,$5) RETURNING `+convCols,
+		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title), participantsJSON(participants), parentConversationID, c2TaskID))
 	if err != nil {
 		return nil, nil, false, err
 	}

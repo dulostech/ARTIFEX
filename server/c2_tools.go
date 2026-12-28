@@ -19,9 +19,9 @@ import (
 )
 
 // c2ToolNames lists the Phase 2 agent-facing C2 tools. They are seeded as
-// system tools bound only to the allowlisted agents (pentester/pentest and
-// mainagent) and are also wrapped at ToolResolve time with the calling agent
-// key so the handlers can enforce the allowlist.
+// system tools bound to the allowlisted agents (pentester/pentest, worker,
+// mainagent, retester) and are also wrapped at ToolResolve time with the
+// calling agent key so the handlers can enforce the allowlist.
 var c2ToolNames = []string{
 	"c2_session_list",
 	"c2_session_attach",
@@ -652,14 +652,15 @@ func (s *Server) toolC2TaskToken(langs ...locale.Lang) actool.CoreTool {
 }
 
 // seedC2Tools registers the C2 agent tools in the tools table as system tools
-// bound only to the allowlisted agents: the pentester (built-in "pentest" and
-// custom "pentester") and mainagent. Any other agent only gets them via an
-// explicit tools-table binding, and the handler still enforces the allowlist.
+// bound to the allowlisted agents: the pentest/pentester agents, task worker
+// (worker), chat mainagent, and finding retest agent (retester). Any other
+// agent only gets them via an explicit tools-table binding, and the handler
+// still enforces the allowlist.
 func (s *Server) seedC2Tools() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	agents, _ := json.Marshal([]string{"pentest", "pentester", "mainagent"})
+	agents, _ := json.Marshal([]string{"pentest", "pentester", "worker", "mainagent", "retester"})
 	for _, t := range s.c2Tools(locale.ServerDefault()) {
 		schema, err := json.Marshal(t.InputSchema())
 		if err != nil {
@@ -667,6 +668,25 @@ func (s *Server) seedC2Tools() {
 		}
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, agents); err != nil {
 			log.Printf("[c2] seed tool %s failed: %v", t.Name(), err)
+		}
+	}
+	// SeedTool is first-insert-only; run a one-time backfill so existing DBs get
+	// the new default agents, without re-adding them after an operator deliberately
+	// removes a binding later.
+	const c2ToolBindingMigrationFlag = "c2_tool_bindings_worker_retester_v1"
+	if v, _, _ := s.m.pg.GetSetting(c2ToolBindingMigrationFlag); v != "true" {
+		ok := true
+		for _, agentKey := range []string{"worker", "retester"} {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, c2ToolNames); err != nil {
+				log.Printf("[c2] add %s binding failed: %v", agentKey, err)
+				ok = false
+				break
+			}
+		}
+		if ok {
+			if err := s.m.pg.SetSetting(c2ToolBindingMigrationFlag, "true"); err != nil {
+				log.Printf("[c2] record binding migration failed: %v", err)
+			}
 		}
 	}
 }

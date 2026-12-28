@@ -38,7 +38,7 @@ func normalizeC2AgentKey(agentKey string) string {
 // and token retrieval.
 func c2AgentAllowlisted(agentKey string) bool {
 	switch normalizeC2AgentKey(agentKey) {
-	case "pentester", "pentest", "mainagent":
+	case "pentester", "pentest", "worker", "mainagent", "retester":
 		return true
 	}
 	return false

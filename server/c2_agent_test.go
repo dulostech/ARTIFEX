@@ -90,18 +90,18 @@ func TestC2AgentToolAllowlistAndSeededBindings(t *testing.T) {
 		}
 		c2ToolByName(t, e.s, name)
 	}
-	for _, k := range []string{"pentester", "pentest", "mainagent", "PENTESTER"} {
+	for _, k := range []string{"pentester", "pentest", "worker", "mainagent", "retester", "PENTESTER"} {
 		if !c2AgentAllowlisted(k) {
 			t.Fatalf("%q should be allowlisted", k)
 		}
 	}
-	for _, k := range []string{"", "worker", "planner", "auto", "custom-agent", "reporter"} {
+	for _, k := range []string{"", "planner", "auto", "custom-agent", "reporter", "chain_analyst"} {
 		if c2AgentAllowlisted(k) {
 			t.Fatalf("%q should be denied", k)
 		}
 	}
 
-	// Seeded rows: system tools bound only to pentest/pentester/mainagent.
+	// Seeded rows: system tools bound to pentest/pentester, worker, mainagent, retester.
 	e.s.seedC2Tools()
 	rows, err := e.m.pg.ListTools()
 	if err != nil {
@@ -117,10 +117,10 @@ func TestC2AgentToolAllowlistAndSeededBindings(t *testing.T) {
 			t.Fatalf("%s not seeded as system tool", row.Key)
 		}
 		bindings := row.Agents
-		if len(bindings) != 3 {
-			t.Fatalf("%s bindings = %v want 3", row.Key, bindings)
+		if len(bindings) != 5 {
+			t.Fatalf("%s bindings = %v want 5", row.Key, bindings)
 		}
-		for _, want := range []string{"pentest", "pentester", "mainagent"} {
+		for _, want := range []string{"pentest", "pentester", "worker", "mainagent", "retester"} {
 			found := false
 			for _, b := range bindings {
 				if b == want {
@@ -136,6 +136,27 @@ func TestC2AgentToolAllowlistAndSeededBindings(t *testing.T) {
 		t.Fatalf("seeded c2 tools = %d want %d (%v)", len(seen), len(c2ToolNames), seen)
 	}
 
+	// The worker/retester backfill is one-time: an operator unbind must survive
+	// a later seed pass.
+	if _, err := e.m.pg.Exec(`UPDATE tools SET agents = agents - 'worker' WHERE key='c2_session_list'`); err != nil {
+		t.Fatal(err)
+	}
+	e.s.seedC2Tools()
+	rows, err = e.m.pg.ListTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Key != "c2_session_list" {
+			continue
+		}
+		for _, b := range row.Agents {
+			if b == "worker" {
+				t.Fatalf("worker binding was re-added after operator unbind: %v", row.Agents)
+			}
+		}
+	}
+
 	// Denied without an agent key; allowed when stamped through the wrapper.
 	task := e.createTask(t, "c2-agent-allow")
 	ctx := agent.WithC2Scope(context.Background(), agent.C2Scope{TaskID: task.N})
@@ -149,9 +170,17 @@ func TestC2AgentToolAllowlistAndSeededBindings(t *testing.T) {
 		t.Fatalf("list result = %v", m)
 	}
 	// Non-allowlisted agent is denied at the handler as well.
-	res = c2InvokeWrapped(t, e.s, ctx, "worker", "c2_session_list", map[string]any{})
+	res = c2InvokeWrapped(t, e.s, ctx, "planner", "c2_session_list", map[string]any{})
 	if !res.IsError || !strings.Contains(res.Flatten(), "allowlisted") {
-		t.Fatalf("worker call = %+v", res)
+		t.Fatalf("planner call = %+v", res)
+	}
+	// Newly allowlisted task worker and finding retest agents are accepted.
+	for _, key := range []string{"worker", "retester"} {
+		res = c2InvokeWrapped(t, e.s, ctx, key, "c2_session_list", map[string]any{})
+		m = c2JSONMap(t, res)
+		if m["data_trust"] != "session_metadata" {
+			t.Fatalf("%s list result = %v", key, m)
+		}
 	}
 }
 
@@ -709,9 +738,9 @@ func TestC2AgentTokenToolAndConversationBinding(t *testing.T) {
 		t.Fatalf("other task token = %v", m2)
 	}
 	// Non-allowlisted agent denied.
-	res = c2InvokeWrapped(t, e.s, agent.WithC2Scope(context.Background(), agent.C2Scope{TaskID: task.N}), "worker", "c2_task_token", map[string]any{})
+	res = c2InvokeWrapped(t, e.s, agent.WithC2Scope(context.Background(), agent.C2Scope{TaskID: task.N}), "planner", "c2_task_token", map[string]any{})
 	if !res.IsError || !strings.Contains(res.Flatten(), "allowlisted") {
-		t.Fatalf("worker token = %+v", res)
+		t.Fatalf("planner token = %+v", res)
 	}
 	// Revoked token surfaces a stable error (no token).
 	if err := e.m.pg.RevokeC2TaskToken(task.N); err != nil {
@@ -832,13 +861,13 @@ func TestC2ToolsToolResolveBindingVisibility(t *testing.T) {
 		}
 		return out
 	}
-	for _, key := range []string{"pentest", "pentester", "mainagent"} {
+	for _, key := range []string{"pentest", "pentester", "worker", "mainagent", "retester"} {
 		got := namesOf(key)
 		if len(got) != len(c2ToolNames) {
 			t.Fatalf("%s resolved %d C2 tools (%v), want %d", key, len(got), got, len(c2ToolNames))
 		}
 	}
-	for _, key := range []string{"worker", "planner", "auto", "reporter", "custom-agent"} {
+	for _, key := range []string{"planner", "auto", "reporter", "custom-agent"} {
 		if got := namesOf(key); len(got) != 0 {
 			t.Fatalf("%s unexpectedly resolved C2 tools: %v", key, got)
 		}
@@ -866,16 +895,16 @@ func TestC2ToolsToolResolveBindingVisibility(t *testing.T) {
 	}
 	// Explicitly binding a non-allowlisted agent still reaches the handler, which
 	// enforces the allowlist and denies it.
-	if _, err := e.m.pg.Exec(`UPDATE tools SET agents='["worker"]'::jsonb WHERE key='c2_session_list'`); err != nil {
+	if _, err := e.m.pg.Exec(`UPDATE tools SET agents='["planner"]'::jsonb WHERE key='c2_session_list'`); err != nil {
 		t.Fatal(err)
 	}
-	workerList := resolveOne("worker", "c2_session_list")
-	if workerList == nil {
-		t.Fatal("worker explicitly bound to c2_session_list resolved nothing")
+	plannerList := resolveOne("planner", "c2_session_list")
+	if plannerList == nil {
+		t.Fatal("planner explicitly bound to c2_session_list resolved nothing")
 	}
-	res, err = workerList.Call(ctx, json.RawMessage(`{}`), nil)
+	res, err = plannerList.Call(ctx, json.RawMessage(`{}`), nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "allowlisted") {
-		t.Fatalf("worker bound c2_session_list = err=%v res=%+v", err, res)
+		t.Fatalf("planner bound c2_session_list = err=%v res=%+v", err, res)
 	}
 }
 
