@@ -4,6 +4,25 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### C2-lite reverse-shell workspace
+#### Added
+- Added a C2 workspace under the sidebar with a single shared TCP listener per ARTIFEX instance. Global listener settings cover enablement, listen port, callback host/port, global max sessions, and idle timeout; the listener runs through the sandbox package and fails closed if the sandboxed listener cannot start. `C2 → Settings` exposes per-task session caps (1–16), task-token show/copy/regenerate/revoke controls, and explicit Start/Stop listener actions.
+- Added task-scoped callback tokens stored as hashes and never written to application logs. The raw TCP wire format accepts the task token as the first line (`token\n`, also tolerating `\r\n`) with no prefix/ack, then treats the stream as the session shell; handshakes are bounded and failed attempts are rate-limited.
+- Added `C2 → Sessions` live/history workspace with xterm.js WebSocket terminals, session tabs, task/asset/origin badges, live/closed status and close reasons, byte counters, transcript capture, and `Kill session` for live active rows. Session runtime state is ephemeral across ARTIFEX restart; old sessions are closed with `server_restart` and the listener must be restarted manually.
+- Added the right-side Agent rail: watch-mode chat, agent terminal input visibility, advisory lease/Pause/Take over/Stop agent/Resume agent controls, and operator action history. Bound task-scoped chat agents can use `c2_task_token` and the `c2_session_*` tools (`list`, `attach`, `read`, `write`, `interrupt`, `wait`, `close`, `set_origin`).
+- Added C2 agent-tool access for `pentest`/`pentester`, task `worker`, `mainagent`, and `retester`. Task workers inherit the task from the worker run context; finding-retest conversations inherit the finding's task as `c2_task_id`; existing databases receive a one-time `c2_tool_bindings_worker_retester_v1` binding migration without re-adding operator-unbound bindings on later restarts.
+- Added Linkage & triage for sessions: task asset/foothold selection, same-task finding attach or create-and-link, `origin` values `unknown`/`rce`/`foothold`/`manual` with validation rules, peer-hostname hint, and linkage warnings for pending/unlinked/mismatched state.
+- Added the `scripts/e2e/c2-lab/` AI-driven E2E lab harness with immutable pinned web/native images in `images.lock`, isolated host-Docker target containers, verifiable evidence bundles, token-redaction scans, cleanup checks, restart/crash lifecycle validation, and optional shell-coverage cases.
+
+#### Security
+- C2 listener control uses a private bounded control channel with per-start secret and strict frame limits; listener state and session metadata remain in ARTIFEX.
+- All C2 API routes require an operator session; C2 WebSocket authentication uses the same origin-checked token flow as the UI. Task tokens, secrets, and transcript evidence are excluded from normal logs and checked by token-redaction E2E assertions.
+- Agent C2 tools enforce agent allowlists and task/session scopes; `origin=rce` requires a linked same-task finding and `origin=foothold` requires a linked foothold, while manual/unknown sessions may remain unlinked.
+
+#### Tests
+- Added backend unit/integration tests for C2 framing, handshake, listener lifecycle, session/terminal WebSocket behavior, agent tools/allowlists, task scopes, retest inheritance, redaction, sandbox containment, and restart/close cleanup; added frontend C2 UI/terminal/settings/linkage tests and C2 lab harness tests.
+- Verified the C2-lite implementation with `go test ./...` against fresh per-package PostgreSQL databases, `npm test`, `npm run build:static`, `python3 scripts/check-version.py v2.5.0`, release-script tests, and full web/native E2E lab runs including agent-role and restart/crash checks.
+
 ### Planner wait-loop prevention
 #### Fixed
 - Planner guidance now permits only bounded, purposeful waiting and polling: time-gated work checks eligibility once, exits without sleeping when early, performs one check when due, persists `retry_after` across planning rounds, and suppresses equivalent work until then. When all remaining work is deferred, the planner emits zero intents with plain text and no tool calls; the built-in mandatory-minimum rule explicitly permits this deferred state. No terminal-failure tool or behavior is included.
