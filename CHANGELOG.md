@@ -4,7 +4,7 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
-### C2-lite reverse-shell workspace
+### C2 reverse-shell workspace
 #### Added
 - Added a C2 workspace under the sidebar with a single shared TCP listener per ARTIFEX instance. Global listener settings cover enablement, listen port, callback host/port, global max sessions, and idle timeout; the listener runs through the sandbox package and fails closed if the sandboxed listener cannot start. `C2 → Settings` exposes per-task session caps (1–16), task-token show/copy/regenerate/revoke controls, and explicit Start/Stop listener actions.
 - Added task-scoped callback tokens stored as hashes and never written to application logs. The raw TCP wire format accepts the task token as the first line (`token\n`, also tolerating `\r\n`) with no prefix/ack, then treats the stream as the session shell; handshakes are bounded and failed attempts are rate-limited.
@@ -21,7 +21,7 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 #### Tests
 - Added backend unit/integration tests for C2 framing, handshake, listener lifecycle, session/terminal WebSocket behavior, agent tools/allowlists, task scopes, retest inheritance, redaction, sandbox containment, and restart/close cleanup; added frontend C2 UI/terminal/settings/linkage tests and C2 lab harness tests.
-- Verified the C2-lite implementation with `go test ./...` against fresh per-package PostgreSQL databases, `npm test`, `npm run build:static`, `python3 scripts/check-version.py v2.5.0`, release-script tests, and full web/native E2E lab runs including agent-role and restart/crash checks.
+- Verified the C2 implementation with `go test ./...` against fresh per-package PostgreSQL databases, `npm test`, `npm run build:static`, `python3 scripts/check-version.py v2.5.0`, release-script tests, and full web/native E2E lab runs including agent-role and restart/crash checks.
 
 ### Planner wait-loop prevention
 #### Fixed

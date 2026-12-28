@@ -1552,7 +1552,7 @@ export const api = {
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
 
-  // ---- C2-lite ----
+  // ---- C2 ----
   c2: {
     meta: (taskId?: number) => get<C2MetaResponse>(`/c2/meta${taskId ? `?task_id=${taskId}` : ""}`),
     saveSettings: (patch: Partial<C2GlobalSettings>) =>

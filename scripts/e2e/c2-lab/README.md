@@ -1,6 +1,6 @@
-# C2-lite Phase 3 E2E lab harness
+# C2 Phase 3 E2E lab harness
 
-This directory holds the Phase 3 E2E lab fixtures and harness for the C2-lite
+This directory holds the Phase 3 E2E lab fixtures and harness for the C2
 plan. It runs two mandatory, isolated host-Docker lab cases (web
 command-injection RCE and native memory-corruption RCE), a task-scoped AI
 validator that drives the live C2 terminal, evidence capture, linkage and

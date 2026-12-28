@@ -185,7 +185,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		retestQueuePumps: map[int64]bool{},
 		taskAgents:       map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
-	// C2-lite: mark stale live-session metadata closed; the listener is not
+	// C2: mark stale live-session metadata closed; the listener is not
 	// auto-recovered after a restart.
 	s.initC2Runtime()
 	// Foothold registry: store, policy, prompt brief, auto-approval hook,
@@ -1067,7 +1067,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
 
-	// C2-lite operator APIs: operator JWT only (no task integration API keys),
+	// C2 operator APIs: operator JWT only (no task integration API keys),
 	// same-origin check for cookie-auth mutations, no-store on token responses.
 	mux.HandleFunc("GET /api/c2/meta", s.c2API(s.c2Meta))
 	mux.HandleFunc("PUT /api/c2/settings", s.c2API(s.c2PutSettings))

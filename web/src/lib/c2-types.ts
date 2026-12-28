@@ -1,4 +1,4 @@
-// Wire types for the C2-lite operator API. Shapes mirror server/c2_api.go and
+// Wire types for the C2 operator API. Shapes mirror server/c2_api.go and
 // server/c2_session.go sessionDTO/meta responses.
 
 export interface C2GlobalSettings {

@@ -23,7 +23,7 @@ import (
 	"github.com/sebastianmkk/artifex/sandbox"
 )
 
-// C2-lite fixed MVP limits. These are intentionally constants rather than extra
+// C2 fixed MVP limits. These are intentionally constants rather than extra
 // UI settings.
 const (
 	c2FailedRatePerMinute  = 20

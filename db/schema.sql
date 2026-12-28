@@ -1989,7 +1989,7 @@ CREATE TABLE IF NOT EXISTS task_archive_purges (
 );
 
 -- =====================================================================
--- H. C2-lite: task tokens, per-task settings, sessions, evidence links.
+-- H. C2: task tokens, per-task settings, sessions, evidence links.
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS c2_task_settings (
     task_id      BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,

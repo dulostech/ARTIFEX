@@ -156,7 +156,7 @@ unconfined seccomp/AppArmor/system paths, host cgroup namespace,
 
 ## C2 listener sandbox
 
-When C2-lite is started, the raw TCP listener runs in a dedicated long-lived
+When C2 is started, the raw TCP listener runs in a dedicated long-lived
 nested-Podman container on an `--internal` network with a read-only rootfs,
 `--cap-drop ALL`, `no-new-privileges`, and only a per-start runtime directory
 mounted for the control Unix socket and secret. Startup is fail-closed with no

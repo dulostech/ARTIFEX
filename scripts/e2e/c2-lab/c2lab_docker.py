@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-Docker lab helpers for the C2-lite Phase 3 E2E harness.
+"""Host-Docker lab helpers for the C2 Phase 3 E2E harness.
 
 Targets run as separate host Docker containers on a dedicated bridge network
 outside ARTIFEX. All launch/cleanup operations are label-scoped so cleanup can

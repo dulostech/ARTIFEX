@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C2-lite Phase 3 E2E lab harness CLI.
+"""C2 Phase 3 E2E lab harness CLI.
 
 Commands:
   check-lock        Validate scripts/e2e/c2-lab/images.lock

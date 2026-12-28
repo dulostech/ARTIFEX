@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evidence bundle writing and offline verification for the C2-lite E2E lab harness."""
+"""Evidence bundle writing and offline verification for the C2 E2E lab harness."""
 
 from __future__ import annotations
 

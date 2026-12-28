@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Load and validate the pinned C2-lite E2E lab image fixture (images.lock)."""
+"""Load and validate the pinned C2 E2E lab image fixture (images.lock)."""
 
 from __future__ import annotations
 

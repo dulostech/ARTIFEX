@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the C2-lite Phase 3 E2E lab harness (no Docker daemon/API required)."""
+"""Unit tests for the C2 Phase 3 E2E lab harness (no Docker daemon/API required)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal standard-library ARTIFEX HTTP API client for the C2-lite lab harness.
+"""Minimal standard-library ARTIFEX HTTP API client for the C2 lab harness.
 
 Uses Bearer auth (the JWT from /api/auth/login or a supplied token) and never
 writes a token or password into evidence/log output.

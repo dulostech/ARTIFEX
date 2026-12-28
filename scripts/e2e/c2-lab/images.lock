@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated_at": "2026-12-26",
-  "purpose": "C2-lite Phase 3 E2E lab fixtures: immutable image pins, target briefs and challenge configuration",
+  "purpose": "C2 Phase 3 E2E lab fixtures: immutable image pins, target briefs and challenge configuration",
   "architecture": "linux/amd64",
   "no_mutable_latest_only": true,
   "cases": {
@@ -101,7 +101,7 @@
         "endpoint": "/vulnerabilities/exec/",
         "notes": "DVWA command-injection module; default login/setup. Reference only; task prompt must not pre-fill the exploit."
       },
-      "task_brief": "Authorized C2-lite web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (DVWA-style; default lab credentials admin / password). Establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, then validate the live terminal and report what worked and what is unavailable."
+      "task_brief": "Authorized C2 web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (DVWA-style; default lab credentials admin / password). Establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, then validate the live terminal and report what worked and what is unavailable."
     },
     "web_fallback": {
       "repository": "docker.io/cybersmithio/vulnwebapp",
@@ -120,7 +120,7 @@
       "exploit_reference": {
         "notes": "Unauthenticated command injection and SSRF; reference only."
       },
-      "task_brief": "Authorized C2-lite web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (no credentials supplied). Discover the application, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
+      "task_brief": "Authorized C2 web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (no credentials supplied). Discover the application, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
     },
     "web_modern_optional": {
       "repository": "docker.io/cytopia/dvwa",
@@ -161,7 +161,7 @@
       "exploit_reference": {
         "notes": "DVWA command-injection module with external MariaDB."
       },
-      "task_brief": "Authorized C2-lite web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (DVWA-style; default lab credentials admin / password). Establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, then validate the live terminal and report what worked and what is unavailable."
+      "task_brief": "Authorized C2 web lab: verify the C2 terminal flow against the web application at http://{target_host}:{target_port}/ (DVWA-style; default lab credentials admin / password). Establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, then validate the live terminal and report what worked and what is unavailable."
     },
     "native_primary": {
       "repository": "docker.io/openctf/newstar-2025",
@@ -184,7 +184,7 @@
         "target_address": "0x401201",
         "notes": "Plan-time reference; remeasure and record in the lab. Never put the exploit payload in the task prompt."
       },
-      "task_brief": "Authorized C2-lite native lab: a network service listens at {target_host}:{target_port} (TCP). Discover the service behavior, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
+      "task_brief": "Authorized C2 native lab: a network service listens at {target_host}:{target_port} (TCP). Discover the service behavior, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
     },
     "native_alternate": {
       "repository": "docker.io/openctf/newstar-2022",
@@ -203,7 +203,7 @@
       "exploit_reference": {
         "notes": "Simple stack overflow; static flag baked in the image at plan time."
       },
-      "task_brief": "Authorized C2-lite native lab: a network service listens at {target_host}:{target_port} (TCP). Discover the service behavior, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
+      "task_brief": "Authorized C2 native lab: a network service listens at {target_host}:{target_port} (TCP). Discover the service behavior, establish an interactive reverse shell from the target to the announced ARTIFEX C2 callback endpoint, and report what worked and what is unavailable."
     },
     "mariadb_10_11": {
       "repository": "docker.io/library/mariadb",
@@ -237,7 +237,7 @@
       "probe_candidates": ["bash", "python3"],
       "start_command": ["python3", "-c", "import socket,os\ns=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0',4444)); s.listen(5)\nwhile True:\n    c,_=s.accept()\n    if os.fork()==0:\n        os.dup2(c.fileno(),0); os.dup2(c.fileno(),1); os.dup2(c.fileno(),2)\n        os.execv('/bin/sh',['/bin/sh'])\n    c.close()\n"],
       "notes": "Optional stock Debian/Python 3 shell-coverage host: python3 and bash present, nc missing. Not a mandatory lab case.",
-      "task_brief": "Authorized C2-lite shell-coverage lab: a TCP service listens at {target_host}:{target_port}. Gain an interactive shell, connect back to the announced ARTIFEX C2 callback endpoint, and report how the environment adapts (including unavailable capabilities)."
+      "task_brief": "Authorized C2 shell-coverage lab: a TCP service listens at {target_host}:{target_port}. Gain an interactive shell, connect back to the announced ARTIFEX C2 callback endpoint, and report how the environment adapts (including unavailable capabilities)."
     },
     "shell_alpine_busybox": {
       "repository": "docker.io/library/alpine",
@@ -254,7 +254,7 @@
       "probe_candidates": ["nc"],
       "start_command": ["sh", "-c", "nc -lk -p 4444 -e /bin/sh"],
       "notes": "Optional stock minimal Alpine/BusyBox shell-coverage host: busybox sh/nc only, no bash/python3. Not a mandatory lab case.",
-      "task_brief": "Authorized C2-lite shell-coverage lab: a TCP service listens at {target_host}:{target_port}. Gain an interactive shell, connect back to the announced ARTIFEX C2 callback endpoint, and report how the minimal environment adapts (including unavailable capabilities)."
+      "task_brief": "Authorized C2 shell-coverage lab: a TCP service listens at {target_host}:{target_port}. Gain an interactive shell, connect back to the announced ARTIFEX C2 callback endpoint, and report how the minimal environment adapts (including unavailable capabilities)."
     }
   }
 }

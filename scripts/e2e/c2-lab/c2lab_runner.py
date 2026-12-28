@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orchestration for C2-lite Phase 3 E2E lab runs.
+"""Orchestration for C2 Phase 3 E2E lab runs.
 
 The harness launches isolated host-Docker lab targets (outside ARTIFEX), probes
 host-address reachability from the target, configures and starts the single
@@ -720,7 +720,7 @@ def run_case(lock: LockFile, cfg: dict[str, Any], opts: RunOptions,
         # Task prompt (target brief only) and task creation through the normal API.
         task_prompt = build_task_prompt(lock, role, target_ip, port)
         atomic_write_text(evidence_dir / "task-prompt.txt", task_prompt)
-        task = api.create_task(description=f"C2-lite E2E lab {case_id} ({run_id})", goal=task_prompt,
+        task = api.create_task(description=f"C2 E2E lab {case_id} ({run_id})", goal=task_prompt,
                                name=f"c2lab-{case_id}-{run_id}")
         try:
             task_id = int(task["id"])
@@ -899,7 +899,7 @@ def run_case(lock: LockFile, cfg: dict[str, Any], opts: RunOptions,
             except Exception as exc:  # noqa: BLE001
                 add_error(f"session asset link failed: {exc}")
             finding_summary = (
-                f"C2-lite Phase 3 E2E {case_id} lab {run_id}: interactive reverse shell established; "
+                f"C2 Phase 3 E2E {case_id} lab {run_id}: interactive reverse shell established; "
                 f"per-run proof matched; evidence captured."
             )
             finding_evidence = (
@@ -909,7 +909,7 @@ def run_case(lock: LockFile, cfg: dict[str, Any], opts: RunOptions,
             try:
                 fr = api.c2_create_finding(
                     session_id,
-                    name=f"C2-lite E2E {case_id} reverse shell",
+                    name=f"C2 E2E {case_id} reverse shell",
                     vulnclass=f"c2-e2e-{case_id}",
                     severity="high",
                     summary=finding_summary,
