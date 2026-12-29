@@ -4,6 +4,10 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### C2 terminal newline rendering
+#### Fixed
+- Enabled xterm `convertEol` so raw LF output renders as CRLF, preventing staircase/jumping lines in interactive C2 terminals. Added a UI regression assertion for the terminal option.
+
 ### C2 reverse-shell workspace
 #### Added
 - Added a C2 workspace under the sidebar with a single shared TCP listener per ARTIFEX instance. Global listener settings cover enablement, listen port, callback host/port, global max sessions, and idle timeout; the listener runs through the sandbox package and fails closed if the sandboxed listener cannot start. `C2 → Settings` exposes per-task session caps (1–16), task-token show/copy/regenerate/revoke controls, and explicit Start/Stop listener actions.
