@@ -182,7 +182,7 @@ export function C2SessionPane({
       if (disposed || !hostRef.current) return;
       const term = new Terminal({
         cursorBlink: false,
-        convertEol: false,
+        convertEol: true,
         fontFamily: "var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace",
         fontSize: 13,
         lineHeight: 1.2,

@@ -1450,6 +1450,7 @@ test("live session pane uses xterm, chunks 64 KiB input, renders agent input dis
   assert.match(socket.url, /token=fixture-jwt/);
   assert.equal(env.terminals.length, 1);
   const terminal = env.terminals[0];
+  assert.equal(terminal.options.convertEol, true, "raw LF output renders as a proper newline");
 
   socket.emitMessage({ type: "ready", session_id: 7, task_id: 5, status: "active" });
   env.render();
